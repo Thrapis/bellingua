@@ -319,7 +319,8 @@ export type CrowdinLink = {
   lastPull: number; // unix seconds, 0 = never
 };
 export type CrowdinInfo = { tokenSet: boolean; link: CrowdinLink | null };
-export type CrowdinTarget = { remoteId: number; organization?: string; targetLang?: string };
+export type CrowdinTarget = { remoteId: number; organization?: string; targetLang?: string; refLangs?: string[] };
+export type CrowdinLanguages = { available: string[]; present: string[] };
 
 export const api = {
   info: () => request<Info>("GET", "/info"),
@@ -369,7 +370,8 @@ export const api = {
   saveAppSettings: (b: SettingsPatch) => request<Settings>("PUT", "/settings", b),
   crowdin: (id: number) => request<CrowdinInfo>("GET", `/projects/${id}/crowdin`),
   linkCrowdin: (id: number, b: CrowdinTarget) => request<CrowdinLink>("PUT", `/projects/${id}/crowdin`, b),
-  pullCrowdin: (id: number) => request<Job>("POST", `/projects/${id}/crowdin/pull`),
+  crowdinLanguages: (id: number) => request<CrowdinLanguages>("GET", `/projects/${id}/crowdin/languages`),
+  pullCrowdin: (id: number, refLangs?: string[]) => request<Job>("POST", `/projects/${id}/crowdin/pull`, { refLangs }),
   copyCrowdin: (b: CrowdinTarget & { name?: string }) => request<Job>("POST", "/crowdin/projects", b),
   importDir: (id: number, b: { dir: string; format: string }) =>
     request<Job>("POST", `/projects/${id}/import`, b),

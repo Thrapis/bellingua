@@ -2,6 +2,8 @@ package importer
 
 import (
 	"context"
+	"database/sql"
+	"fmt"
 	"log/slog"
 	"sort"
 	"time"
@@ -56,6 +58,62 @@ func ImportFiles(ctx context.Context, st *store.Store, runner *qa.Runner, projec
 	}
 	close(results)
 	stats, err := writeAll(ctx, st, runner, projectID, CrowdinCSV, paths, results, progress, log)
+	stats.Duration = time.Since(start)
+	return stats, err
+}
+
+// ImportRemoteLang attaches the texts of a reference language fetched from a
+// remote project to the existing units, matched by (file path, key) like
+// ImportLang: it never creates units, replaces everything the language had,
+// and marks a text outdated when its source differs from the project's.
+func ImportRemoteLang(ctx context.Context, st *store.Store, projectID int64, lang string, files []RemoteFile) (LangStats, error) {
+	start := time.Now()
+	stats := LangStats{Lang: lang}
+	p, err := st.Project(ctx, projectID)
+	if err != nil {
+		return stats, err
+	}
+	if sameLang(lang, p.SourceLang) || sameLang(lang, p.TargetLang) {
+		return stats, fmt.Errorf("%q: %w", lang, store.ErrMainLang)
+	}
+	err = st.Write(ctx, func(tx *sql.Tx) error {
+		w, err := store.NewLangWriter(ctx, tx, p, lang)
+		if err != nil {
+			return err
+		}
+		defer w.Close()
+		for _, f := range files {
+			units, err := w.Units(f.Path)
+			if err != nil {
+				return err
+			}
+			if units == nil {
+				stats.UnknownFiles++
+				continue
+			}
+			stats.Files++
+			for _, u := range f.Units {
+				if !u.HasTarget || u.Target == "" {
+					stats.NoTarget++
+					continue
+				}
+				ref, ok := units[u.Key]
+				if !ok {
+					stats.UnknownUnits++
+					continue
+				}
+				h := store.SourceHash(u.Source)
+				if h != ref.SourceHash {
+					stats.Outdated++
+				}
+				if err := w.Put(ref.ID, []model.Piece{{Text: u.Target}}, u.State, h); err != nil {
+					return err
+				}
+				stats.Stored++
+			}
+		}
+		return w.Finish(time.Now().Unix())
+	})
 	stats.Duration = time.Since(start)
 	return stats, err
 }

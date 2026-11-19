@@ -439,6 +439,12 @@ the pieces are recovered with `model.SplitTarget`:
   `id:<stringId>` when empty, `<identifier>#<stringId>` when repeated. A Crowdin
   translation is state translated, approved when it has an approval; Crowdin's
   pre-translation flag is not looked at.
+- **Reference languages**: a pull may also read other Crowdin target languages (`refLangs` in the pull/copy
+  body; `GET /api/projects/{pid}/crowdin/languages` lists what is on offer and what the project holds).
+  `Client.PullWith` reads their translations and approvals for the same keys; `importer.ImportRemoteLang`
+  stores them as extra-language texts (`LangWriter`, matched by path and key, source differences marked
+  outdated, a language replaced whole each pull). The project's own source/target are refused. The chosen
+  languages are not stored on the link: the dialog pre-ticks the ones the project already holds.
 - **Lookup for the crowdin-helper extension**: `GET /api/crowdin/lookup` (project
   identifier + source text; exact via `ExactMatches`, then the `tm.Manager` fuzzy index)
   and `/lookup.json` (every unit with a translation, ETag from `Rev` and `minState`).

@@ -30,6 +30,10 @@ type Client struct {
 	HTTP  *http.Client
 	// Page, when set, is told the running item count after each page of a list.
 	Page func(items int)
+
+	// Hint stands in for the totals Crowdin did not give (no progress scope):
+	// what an earlier pull left in bellingua, good enough for a progress bar.
+	Hint Stat
 	// Sleep waits out a 429; tests replace it.
 	Sleep func(context.Context, time.Duration) error
 }

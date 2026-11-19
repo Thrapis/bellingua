@@ -235,3 +235,105 @@ func TestPullReportsTotals(t *testing.T) {
 		t.Errorf("progress = %v", got)
 	}
 }
+
+// Reference languages are read next to the main one: their own translations and
+// approvals, the same keys, and files without any text left out.
+func TestPullReferenceLanguages(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/projects/7":
+			fmt.Fprint(w, `{"data":{"id":7,"name":"n","identifier":"n","sourceLanguageId":"en","targetLanguageIds":["be","uk","pl"]}}`)
+		case "/api/v2/projects/7/files":
+			fmt.Fprint(w, `{"data":[{"data":{"id":3,"path":"/a.xlf"}}]}`)
+		case "/api/v2/projects/7/strings":
+			fmt.Fprint(w, `{"data":[{"data":{"id":1,"fileId":3,"identifier":"a","text":"One"}},{"data":{"id":2,"fileId":3,"identifier":"b","text":"Two"}}]}`)
+		case "/api/v2/projects/7/languages/be/translations":
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Адзін"}}]}`)
+		case "/api/v2/projects/7/languages/uk/translations":
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Один"}},{"data":{"stringId":2,"text":"Два"}}]}`)
+		case "/api/v2/projects/7/approvals":
+			if r.URL.Query().Get("languageId") == "uk" {
+				fmt.Fprint(w, `{"data":[{"data":{"stringId":2}}]}`)
+			} else {
+				fmt.Fprint(w, `{"data":[]}`)
+			}
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	})
+	snap, err := c.PullWith(context.Background(), 7, "be", []string{"uk", "pl", "be", "uk"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Files) != 1 || len(snap.Refs) != 2 {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+	uk, pl := snap.Refs[0], snap.Refs[1]
+	if uk.Lang != "uk" || pl.Lang != "pl" {
+		t.Fatalf("langs = %s %s (the main language and repeats must be dropped)", uk.Lang, pl.Lang)
+	}
+	u := uk.Files[0].Units
+	if len(u) != 2 || u[0].Key != "a" || u[0].Target != "Один" || u[0].State != model.Translated || u[1].State != model.Approved {
+		t.Errorf("uk units = %+v", u)
+	}
+	if len(pl.Files) != 0 {
+		t.Errorf("a language with no texts should add no files: %+v", pl.Files)
+	}
+}
+
+// Without totals from Crowdin the pull must not invent a full bar: it reports
+// the count with total 0, which the UI shows as an empty bar.
+func TestPullUnknownTotalsStayOpen(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/projects/7":
+			fmt.Fprint(w, `{"data":{"id":7,"name":"n","identifier":"n","sourceLanguageId":"en","targetLanguageIds":["be"]}}`)
+		case "/api/v2/projects/7/languages/progress":
+			http.Error(w, "forbidden", 403)
+		case "/api/v2/projects/7/strings":
+			fmt.Fprint(w, `{"data":[{"data":{"id":1,"fileId":3,"text":"a"}}]}`)
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	})
+	var got []string
+	if _, err := c.Pull(context.Background(), 7, "", func(step string, done, total int) {
+		if done > 0 {
+			got = append(got, fmt.Sprintf("%s %d/%d", step, done, total))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "strings 1/0" {
+		t.Errorf("progress = %v", got)
+	}
+}
+
+// With no totals from Crowdin, the hint (what an earlier pull left behind)
+// gives the bar a size.
+func TestPullUsesHintWhenTotalsMissing(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/projects/7":
+			fmt.Fprint(w, `{"data":{"id":7,"name":"n","identifier":"n","sourceLanguageId":"en","targetLanguageIds":["be"]}}`)
+		case "/api/v2/projects/7/languages/progress":
+			http.Error(w, "forbidden", 403)
+		case "/api/v2/projects/7/strings":
+			fmt.Fprint(w, `{"data":[{"data":{"id":1,"fileId":3,"text":"a"}}]}`)
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	})
+	c.Hint = Stat{Strings: 10}
+	var got []string
+	if _, err := c.Pull(context.Background(), 7, "", func(step string, done, total int) {
+		if done > 0 {
+			got = append(got, fmt.Sprintf("%s %d/%d", step, done, total))
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != "strings 1/10" {
+		t.Errorf("progress = %v", got)
+	}
+}

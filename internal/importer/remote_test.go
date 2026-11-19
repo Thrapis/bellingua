@@ -62,3 +62,60 @@ func TestImportFilesMerge(t *testing.T) {
 		t.Errorf("removed string: %+v", s)
 	}
 }
+
+// ImportRemoteLang attaches reference texts to existing units by (path, key):
+// a changed source marks the text outdated, unknown files and keys are
+// counted, a second run replaces the language, and the project's own
+// languages are refused.
+func TestImportRemoteLang(t *testing.T) {
+	ctx, st, p, runner := setup(t)
+	files := []RemoteFile{{Path: "a.xlf", Units: []RemoteUnit{
+		{Key: "hello", Source: "Hello", Target: "Прывітанне", HasTarget: true, State: model.Translated},
+		{Key: "bye", Source: "Bye"},
+	}}}
+	if _, err := ImportFiles(ctx, st, runner, p.ID, files, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	ref := []RemoteFile{
+		{Path: "a.xlf", Units: []RemoteUnit{
+			{Key: "hello", Source: "Hello", Target: "Привіт", HasTarget: true, State: model.Approved},
+			{Key: "bye", Source: "Goodbye", Target: "Бувай", HasTarget: true, State: model.Translated}, // source differs
+			{Key: "gone", Source: "x", Target: "y", HasTarget: true, State: model.Translated},
+			{Key: "empty", Source: "e"},
+		}},
+		{Path: "other.xlf", Units: []RemoteUnit{{Key: "k", Source: "s", Target: "t", HasTarget: true}}},
+	}
+	s, err := ImportRemoteLang(ctx, st, p.ID, "uk", ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Lang != "uk" || s.Stored != 2 || s.Outdated != 1 || s.UnknownUnits != 1 || s.UnknownFiles != 1 || s.NoTarget != 1 {
+		t.Fatalf("stats = %+v", s)
+	}
+	langs, _ := st.ProjectLangs(ctx, p.ID)
+	if len(langs) != 1 || langs[0].Lang != "uk" || langs[0].Units != 2 {
+		t.Fatalf("project langs = %+v", langs)
+	}
+	got, err := st.UnitLangs(ctx, unitByKey(t, ctx, st, p.ID, "hello").ID)
+	if err != nil || len(got) != 1 || model.Plain(got[0].Target) != "Привіт" || got[0].State != model.Approved || got[0].Outdated {
+		t.Errorf("hello = %+v %v", got, err)
+	}
+	got, _ = st.UnitLangs(ctx, unitByKey(t, ctx, st, p.ID, "bye").ID)
+	if len(got) != 1 || !got[0].Outdated {
+		t.Errorf("bye should be outdated: %+v", got)
+	}
+
+	// Again with fewer texts: the language is replaced, not merged.
+	fewer := []RemoteFile{{Path: "a.xlf", Units: ref[0].Units[:1]}}
+	if _, err = ImportRemoteLang(ctx, st, p.ID, "uk", fewer); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := st.UnitLangs(ctx, unitByKey(t, ctx, st, p.ID, "bye").ID); len(got) != 0 {
+		t.Errorf("the old text of bye survived the replacement: %+v", got)
+	}
+	for _, own := range []string{"ru", "be"} {
+		if _, err := ImportRemoteLang(ctx, st, p.ID, own, ref); err == nil {
+			t.Errorf("the project's own language %s was accepted", own)
+		}
+	}
+}

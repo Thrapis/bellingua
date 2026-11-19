@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/Thrapis/bellingua/internal/importer"
 	"github.com/Thrapis/bellingua/internal/model"
@@ -18,11 +19,27 @@ type Snapshot struct {
 	Strings int // strings read
 	Plural  int // plural strings left out (not supported yet)
 	Missing int // strings whose file is unknown (left out)
+	Refs    []RefSnapshot
+}
+
+// RefSnapshot is a reference language read next to the main one: the same
+// files and keys, with that language's translations. Files without a text in
+// the language are left out.
+type RefSnapshot struct {
+	Lang  string
+	Files []importer.RemoteFile
 }
 
 // Pull reads a project's files, strings, and the translations and approvals
 // into one target language. lang may be empty when the project has exactly one.
 func (c *Client) Pull(ctx context.Context, remoteID int64, lang string, progress func(step string, done, total int)) (Snapshot, error) {
+	return c.PullWith(ctx, remoteID, lang, nil, progress)
+}
+
+// PullWith is Pull plus reference languages: other target languages of the
+// project whose translations are read too. The main language and repeats are
+// dropped from refs.
+func (c *Client) PullWith(ctx context.Context, remoteID int64, lang string, refs []string, progress func(step string, done, total int)) (Snapshot, error) {
 	say := func(s string) {
 		if progress != nil {
 			progress(s, 0, 0)
@@ -45,9 +62,14 @@ func (c *Client) Pull(ctx context.Context, remoteID int64, lang string, progress
 
 	// Totals for the progress bar; unknown (0) when the token lacks the scope.
 	stat, _ := c.LanguageStat(ctx, remoteID, lang)
+	stat = c.withHint(stat)
 	page := func(step string, total int) func(int) {
 		return func(n int) {
 			if progress != nil {
+				if total <= 0 {
+					progress(step, n, 0) // size unknown: no bar, just the count
+					return
+				}
 				progress(step, n, max(total, n))
 			}
 		}
@@ -76,7 +98,37 @@ func (c *Client) Pull(ctx context.Context, remoteID int64, lang string, progress
 		return snap, err
 	}
 
+	type langData struct {
+		lang string
+		tr   map[int64]string
+		ap   map[int64]bool
+	}
+	var more []langData
+	seenLang := map[string]bool{strings.ToLower(lang): true}
+	for _, rl := range refs {
+		if rl = strings.TrimSpace(rl); rl == "" || seenLang[strings.ToLower(rl)] {
+			continue
+		}
+		seenLang[strings.ToLower(rl)] = true
+		rstat, _ := c.LanguageStat(ctx, remoteID, rl)
+		rstat = c.withHint(rstat)
+		c.Page = page("translations "+rl, rstat.Translated)
+		say("translations " + rl)
+		rtr, err := c.Translations(ctx, remoteID, rl)
+		if err != nil {
+			return snap, err
+		}
+		c.Page = page("approvals "+rl, rstat.Approved)
+		say("approvals " + rl)
+		rap, err := c.Approved(ctx, remoteID, rl)
+		if err != nil {
+			return snap, err
+		}
+		more = append(more, langData{rl, rtr, rap})
+	}
+
 	c.Page = nil
+	refFiles := make([][]importer.RemoteFile, len(more))
 	byFile := map[int64][]String{}
 	for _, s := range strs {
 		snap.Strings++
@@ -94,6 +146,10 @@ func (c *Client) Pull(ctx context.Context, remoteID int64, lang string, progress
 		}
 		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
 		rf := importer.RemoteFile{Path: f.Path, Units: make([]importer.RemoteUnit, 0, len(list))}
+		rfs := make([]importer.RemoteFile, len(more))
+		for i := range rfs {
+			rfs[i].Path = f.Path
+		}
 		seen := map[string]bool{}
 		for _, s := range list {
 			key := s.Identifier
@@ -112,8 +168,25 @@ func (c *Client) Pull(ctx context.Context, remoteID int64, lang string, progress
 				}
 			}
 			rf.Units = append(rf.Units, u)
+			for i, m := range more {
+				if t := m.tr[s.ID]; t != "" {
+					ru := importer.RemoteUnit{Key: key, Source: s.Text, Target: t, HasTarget: true, State: model.Translated}
+					if m.ap[s.ID] {
+						ru.State = model.Approved
+					}
+					rfs[i].Units = append(rfs[i].Units, ru)
+				}
+			}
 		}
 		snap.Files = append(snap.Files, rf)
+		for i := range more {
+			if len(rfs[i].Units) > 0 {
+				refFiles[i] = append(refFiles[i], rfs[i])
+			}
+		}
+	}
+	for i, m := range more {
+		snap.Refs = append(snap.Refs, RefSnapshot{Lang: m.lang, Files: refFiles[i]})
 	}
 	for _, rest := range byFile {
 		snap.Missing += len(rest)
@@ -127,4 +200,18 @@ func trimHash(k string) string {
 		return "id:" + k[1:]
 	}
 	return k
+}
+
+// withHint fills the totals Crowdin left at zero from Client.Hint.
+func (c *Client) withHint(s Stat) Stat {
+	if s.Strings == 0 {
+		s.Strings = c.Hint.Strings
+	}
+	if s.Translated == 0 {
+		s.Translated = c.Hint.Translated
+	}
+	if s.Approved == 0 {
+		s.Approved = c.Hint.Approved
+	}
+	return s
 }

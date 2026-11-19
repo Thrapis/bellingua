@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -41,9 +42,10 @@ func crowdinFail(err error) error {
 }
 
 type crowdinLinkBody struct {
-	RemoteID     int64  `json:"remoteId"`
-	Organization string `json:"organization"` // Crowdin Enterprise only
-	TargetLang   string `json:"targetLang"`   // Crowdin language id, e.g. be; optional with one target language
+	RemoteID     int64    `json:"remoteId"`
+	Organization string   `json:"organization"` // Crowdin Enterprise only
+	TargetLang   string   `json:"targetLang"`   // Crowdin language id, e.g. be; optional with one target language
+	RefLangs     []string `json:"refLangs"`     // other Crowdin languages to pull as reference texts
 }
 
 // resolveLink checks the remote project with Crowdin and builds the link.
@@ -145,8 +147,51 @@ func (s *Server) crowdinProjects(w http.ResponseWriter, r *http.Request) error {
 	if err := s.st.SetLink(r.Context(), l); err != nil {
 		return err
 	}
-	return s.startPull(w, p, l)
+	return s.startPull(w, p, l, b.RefLangs)
 }
+
+// crowdinLanguages tells the pull dialog which languages the Crowdin project
+// offers as reference texts, and which the project already holds.
+func (s *Server) crowdinLanguages(w http.ResponseWriter, r *http.Request) error {
+	p, err := s.project(r)
+	if err != nil {
+		return err
+	}
+	l, err := s.st.Link(r.Context(), p.ID, store.LinkCrowdin)
+	if err == store.ErrNotFound {
+		return badRequest("this project is not linked to a Crowdin project")
+	}
+	if err != nil {
+		return err
+	}
+	c, err := s.crowdinClient(l)
+	if err != nil {
+		return err
+	}
+	rp, err := c.GetProject(r.Context(), l.RemoteID)
+	if err != nil {
+		return crowdinFail(err)
+	}
+	have, err := s.st.ProjectLangs(r.Context(), p.ID)
+	if err != nil {
+		return err
+	}
+	out := struct {
+		Available []string `json:"available"` // target languages other than the project's own
+		Present   []string `json:"present"`   // reference languages the project holds now
+	}{Available: []string{}, Present: []string{}}
+	for _, t := range rp.TargetLangs {
+		if !sameLangCode(t, l.TargetLang) && !sameLangCode(t, l.SourceLang) {
+			out.Available = append(out.Available, t)
+		}
+	}
+	for _, h := range have {
+		out.Present = append(out.Present, h.Lang)
+	}
+	return ok(w, out)
+}
+
+func sameLangCode(a, b string) bool { return strings.EqualFold(a, b) }
 
 func (s *Server) pullCrowdin(w http.ResponseWriter, r *http.Request) error {
 	p, err := s.project(r)
@@ -160,20 +205,36 @@ func (s *Server) pullCrowdin(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return s.startPull(w, p, l)
+	// The body is optional: reference languages to pull alongside.
+	var b struct {
+		RefLangs []string `json:"refLangs"`
+	}
+	if r.ContentLength != 0 {
+		if err := decode(r, &b); err != nil {
+			return err
+		}
+	}
+	return s.startPull(w, p, l, b.RefLangs)
 }
 
 // PullResult is the job result of a pull.
 type PullResult struct {
 	importer.Stats
-	Lang   string `json:"lang"`
-	Plural int    `json:"pluralSkipped"` // plural strings are not supported yet
+	Lang   string               `json:"lang"`
+	Plural int                  `json:"pluralSkipped"` // plural strings are not supported yet
+	Refs   []importer.LangStats `json:"refs,omitempty"`
 }
 
-func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link) error {
+func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link, refs []string) error {
 	c, err := s.crowdinClient(l)
 	if err != nil {
 		return err
+	}
+	c.Hint = crowdin.Stat{Strings: int(p.Counts.Total), Translated: int(p.Counts.Translated + p.Counts.Approved), Approved: int(p.Counts.Approved)}
+	for _, rl := range refs {
+		if sameLangCode(rl, l.TargetLang) || sameLangCode(rl, l.SourceLang) {
+			return badRequest("%s is the project's own language, not a reference language", rl)
+		}
 	}
 	runner, _, err := s.runner(context.Background(), p)
 	if err != nil {
@@ -181,8 +242,12 @@ func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link
 	}
 	return s.startOnce(w, "crowdin-pull", p, func(ctx context.Context, pr Progress) (any, error) {
 		defer s.tm.Invalidate(p.ID)
-		snap, err := c.Pull(ctx, l.RemoteID, l.TargetLang, func(step string, done, total int) {
-			pr.Update("", "Crowdin: "+step, int64(done), int64(total), 0)
+		snap, err := c.PullWith(ctx, l.RemoteID, l.TargetLang, refs, func(step string, done, total int) {
+			msg := "Crowdin: " + step
+			if total == 0 && done > 0 { // size unknown: the bar stays empty, so say the count
+				msg += fmt.Sprintf(" %d", done)
+			}
+			pr.Update("", msg, int64(done), int64(total), 0)
 		})
 		if err != nil {
 			return nil, crowdinFail(err)
@@ -196,6 +261,15 @@ func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link
 		if err := s.st.MarkPulled(ctx, p.ID, store.LinkCrowdin, time.Now().Unix()); err != nil {
 			return nil, err
 		}
-		return PullResult{Stats: stats, Lang: snap.Lang, Plural: snap.Plural}, nil
+		res := PullResult{Stats: stats, Lang: snap.Lang, Plural: snap.Plural}
+		for _, rs := range snap.Refs {
+			pr.Say("Reference language %s", rs.Lang)
+			ls, err := importer.ImportRemoteLang(ctx, s.st, p.ID, rs.Lang, rs.Files)
+			if err != nil {
+				return nil, err
+			}
+			res.Refs = append(res.Refs, ls)
+		}
+		return res, nil
 	})
 }

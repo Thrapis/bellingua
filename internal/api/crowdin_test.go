@@ -19,7 +19,10 @@ import (
 )
 
 // fakeCrowdin serves one tiny project (id 7) with a Belarusian target.
-func fakeCrowdin(t *testing.T) string {
+func fakeCrowdin(t *testing.T, targets ...string) string {
+	if len(targets) == 0 {
+		targets = []string{"be"}
+	}
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer secret-token" {
@@ -29,7 +32,9 @@ func fakeCrowdin(t *testing.T) string {
 		}
 		switch r.URL.Path {
 		case "/api/v2/projects/7":
-			fmt.Fprint(w, `{"data":{"id":7,"name":"DRG Rogue","identifier":"Drg-Rogue","sourceLanguageId":"en","targetLanguageIds":["be"]}}`)
+			fmt.Fprintf(w, `{"data":{"id":7,"name":"DRG Rogue","identifier":"Drg-Rogue","sourceLanguageId":"en","targetLanguageIds":%s}}`, `["`+strings.Join(targets, `","`)+`"]`)
+		case "/api/v2/projects/7/languages/uk/translations":
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Привіт"}},{"data":{"stringId":2,"text":"Бувай"}}]}`)
 		case "/api/v2/projects/7/files":
 			fmt.Fprint(w, `{"data":[{"data":{"id":3,"path":"/main/en.xlf"}}]}`)
 		case "/api/v2/projects/7/strings":
@@ -92,7 +97,7 @@ func waitDone(t *testing.T, ts *httptest.Server, id string) map[string]any {
 func TestCrowdinCopyAndPull(t *testing.T) {
 	ts := crowdinServer(t, "secret-token", fakeCrowdin(t))
 
-	res, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7})
+	res, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7, "targetLang": "be"})
 	if res.StatusCode != http.StatusAccepted {
 		t.Fatalf("copy: %d %s", res.StatusCode, b)
 	}
@@ -243,5 +248,50 @@ func TestCrowdinLookup(t *testing.T) {
 	res, b = do(t, ts, "GET", "/api/crowdin/lookup.json?project=drg-rogue&minState=approved", nil, "If-None-Match", tag)
 	if res.StatusCode != 200 || res.Header.Get("ETag") == tag {
 		t.Errorf("minState reused the ETag: %d %s", res.StatusCode, b)
+	}
+}
+
+// A pull can bring reference languages along: they land as extra-language
+// texts next to the main one, the dialog is told which languages are on offer,
+// and the project's own languages are refused.
+func TestCrowdinPullReferenceLanguages(t *testing.T) {
+	ts := crowdinServer(t, "secret-token", fakeCrowdin(t, "be", "uk"))
+	res, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7, "targetLang": "be"})
+	if res.StatusCode != http.StatusAccepted {
+		t.Fatalf("copy: %d %s", res.StatusCode, b)
+	}
+	var job map[string]any
+	json.Unmarshal(b, &job)
+	pid := "/api/projects/" + itoa(int64(job["project"].(float64)))
+	waitDone(t, ts, job["id"].(string))
+
+	_, b = do(t, ts, "GET", pid+"/crowdin/languages", nil)
+	var langs struct{ Available, Present []string }
+	json.Unmarshal(b, &langs)
+	if len(langs.Available) != 1 || langs.Available[0] != "uk" || len(langs.Present) != 0 {
+		t.Fatalf("languages = %s", b)
+	}
+
+	if res, b := do(t, ts, "POST", pid+"/crowdin/pull", map[string]any{"refLangs": []string{"be"}}); res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("own language accepted: %d %s", res.StatusCode, b)
+	}
+	res, b = do(t, ts, "POST", pid+"/crowdin/pull", map[string]any{"refLangs": []string{"uk"}})
+	if res.StatusCode != http.StatusAccepted {
+		t.Fatalf("pull: %d %s", res.StatusCode, b)
+	}
+	json.Unmarshal(b, &job)
+	j := waitDone(t, ts, job["id"].(string))
+	if j["status"] != "done" {
+		t.Fatalf("job: %v", j)
+	}
+	r, _ := j["result"].(map[string]any)
+	refs, _ := r["refs"].([]any)
+	if len(refs) != 1 || refs[0].(map[string]any)["stored"].(float64) != 2 {
+		t.Fatalf("result = %v", r)
+	}
+	_, b = do(t, ts, "GET", pid+"/crowdin/languages", nil)
+	json.Unmarshal(b, &langs)
+	if len(langs.Present) != 1 || langs.Present[0] != "uk" {
+		t.Errorf("present = %s", b)
 	}
 }

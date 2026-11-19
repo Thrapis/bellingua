@@ -331,10 +331,23 @@ export function CrowdinDialog({ open, onOpenChange, project }: DialogProps & { p
   const [org, setOrg] = useState("");
   const [lang, setLang] = useState("");
   const [name, setName] = useState("");
+  const [refText, setRefText] = useState(""); // copy: comma-separated reference languages
+  const [picked, setPicked] = useState<string[] | null>(null); // pull: null = the languages already held
+  const langs = useQuery({
+    queryKey: ["crowdin-langs", project?.id],
+    queryFn: () => api.crowdinLanguages(project!.id),
+    enabled: !!project && !!link && tokenSet !== false,
+    retry: false,
+  });
+  const refs = picked ?? langs.data?.present.filter((l) => langs.data?.available.includes(l)) ?? [];
   const target = (): CrowdinTarget => ({
     remoteId: Number(remote),
     organization: org.trim() || undefined,
     targetLang: lang.trim() || undefined,
+    refLangs: refText
+      .split(/[\s,;]+/)
+      .map((l) => l.trim())
+      .filter(Boolean),
   });
   const done = () => {
     qc.invalidateQueries({ queryKey: ["crowdin"] });
@@ -358,7 +371,7 @@ export function CrowdinDialog({ open, onOpenChange, project }: DialogProps & { p
     onError: (e) => toast.error(errText(e)),
   });
   const pull = useMutation({
-    mutationFn: () => api.pullCrowdin(project!.id),
+    mutationFn: () => api.pullCrowdin(project!.id, refs),
     onSuccess: done,
     onError: (e) => toast.error(errText(e)),
   });
@@ -399,6 +412,26 @@ export function CrowdinDialog({ open, onOpenChange, project }: DialogProps & { p
               </p>
             </div>
           )}
+          {project && link && langs.data && langs.data.available.length > 0 && (
+            <div className="grid gap-2 text-sm">
+              <Label>Reference languages</Label>
+              <p className="text-xs text-muted-foreground">
+                Pulled as read-only texts next to the translation (shown under Other languages). Unticking a language
+                keeps what was pulled before.
+              </p>
+              <div className="flex flex-wrap gap-x-4 gap-y-2">
+                {langs.data.available.map((l) => (
+                  <label key={l} className="flex items-center gap-2">
+                    <Checkbox
+                      checked={refs.includes(l)}
+                      onCheckedChange={(v) => setPicked(v ? [...refs, l] : refs.filter((x) => x !== l))}
+                    />
+                    {l}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
           {(!project || !link) && (
             <>
               <Field label="Crowdin project id" hint="The number in the project's API settings (Tools → API), not the URL slug.">
@@ -413,9 +446,14 @@ export function CrowdinDialog({ open, onOpenChange, project }: DialogProps & { p
                 </Field>
               </div>
               {!project && (
-                <Field label="Project name" hint="Default: the Crowdin project's name.">
-                  <Input value={name} onChange={(e) => setName(e.target.value)} />
-                </Field>
+                <>
+                  <Field label="Project name" hint="Default: the Crowdin project's name.">
+                    <Input value={name} onChange={(e) => setName(e.target.value)} />
+                  </Field>
+                  <Field label="Reference languages" hint="Optional, comma-separated Crowdin ids (e.g. uk, pl), pulled as read-only texts.">
+                    <Input value={refText} onChange={(e) => setRefText(e.target.value)} />
+                  </Field>
+                </>
               )}
             </>
           )}
