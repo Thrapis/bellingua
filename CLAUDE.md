@@ -445,6 +445,13 @@ the pieces are recovered with `model.SplitTarget`:
   stores them as extra-language texts (`LangWriter`, matched by path and key, source differences marked
   outdated, a language replaced whole each pull). The project's own source/target are refused. The chosen
   languages are not stored on the link: the dialog pre-ticks the ones the project already holds.
+- **Crowdin string ids** (`unit_crowdin`, migration 12; a side table so `units` and its hot queries are
+  untouched, rows go with the unit by `ON DELETE CASCADE`): every pull (job and CLI) stores each unit's
+  string id after `ImportFiles` (`importer.CrowdinIDs`, `Store.SetCrowdinIDs` replaces the project's ids).
+  `/api/crowdin/lookup?stringId=<id>` puts the unit pulled as that string first (`stringId` in the match;
+  `text` becomes optional), then the text matches without repeating it; `/lookup.json` entries carry `id`.
+  The editor shows the id in the side-by-side textarea id (`area-<stringId>_<plural>`). Projects pulled
+  before migration 12 get their ids on the next pull.
 - **Lookup for the crowdin-helper extension**: `GET /api/crowdin/lookup` (project
   identifier + source text; exact via `ExactMatches`, then the `tm.Manager` fuzzy index)
   and `/lookup.json` (every unit with a translation, ETag from `Rev` and `minState`).

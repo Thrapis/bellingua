@@ -97,6 +97,9 @@ func cmdCrowdin(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	if err := st.SetCrowdinIDs(ctx, p.ID, importer.CrowdinIDs(snap.Files)); err != nil {
+		return err
+	}
 	if err := st.MarkPulled(ctx, p.ID, store.LinkCrowdin, 0); err != nil {
 		return err
 	}

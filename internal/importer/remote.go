@@ -17,6 +17,7 @@ import (
 // plain strings; there is no code detection beyond what the QA mask does.
 type RemoteUnit struct {
 	Key, Context string
+	RemoteID     int64 // the remote string id (Crowdin), 0 = unknown
 	Source       string
 	Target       string
 	HasTarget    bool
@@ -116,4 +117,18 @@ func ImportRemoteLang(ctx context.Context, st *store.Store, projectID int64, lan
 	})
 	stats.Duration = time.Since(start)
 	return stats, err
+}
+
+// CrowdinIDs lists the remote string ids of fetched files, for
+// store.SetCrowdinIDs once ImportFiles has written the units.
+func CrowdinIDs(files []RemoteFile) []store.CrowdinID {
+	var out []store.CrowdinID
+	for _, f := range files {
+		for _, u := range f.Units {
+			if u.RemoteID != 0 {
+				out = append(out, store.CrowdinID{Path: f.Path, Key: u.Key, StringID: u.RemoteID})
+			}
+		}
+	}
+	return out
 }

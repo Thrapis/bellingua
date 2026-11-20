@@ -165,7 +165,7 @@ func (c *Client) PullWith(ctx context.Context, remoteID int64, lang string, refs
 				key = trimHash(key)
 			}
 			seen[key] = true
-			u := importer.RemoteUnit{Key: key, Context: s.Context, Source: s.Text}
+			u := importer.RemoteUnit{Key: key, Context: s.Context, Source: s.Text, RemoteID: s.ID}
 			if t, ok := tr[s.ID]; ok && t != "" {
 				u.Target, u.HasTarget, u.State = t, true, model.Translated
 				if ap[s.ID] {

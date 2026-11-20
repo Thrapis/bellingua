@@ -295,3 +295,51 @@ func TestCrowdinPullReferenceLanguages(t *testing.T) {
 		t.Errorf("present = %s", b)
 	}
 }
+
+// The extension can name the focused line by its Crowdin string id: the unit
+// pulled as that string comes first whatever the text says, an untranslated
+// one gives nothing, and lookup.json carries the ids.
+func TestCrowdinLookupByStringID(t *testing.T) {
+	ts := crowdinServer(t, "secret-token", fakeCrowdin(t))
+	_, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7})
+	var job map[string]any
+	json.Unmarshal(b, &job)
+	waitDone(t, ts, job["id"].(string))
+
+	var got struct{ Matches []lookupMatch }
+	// String 1 is "Hello"; the text sent is something else, the id wins.
+	res, b := do(t, ts, "GET", "/api/crowdin/lookup?project=drg-rogue&stringId=1&text=Bye", nil)
+	json.Unmarshal(b, &got)
+	if res.StatusCode != 200 || len(got.Matches) != 1 || got.Matches[0].Source != "Hello" || got.Matches[0].Target != "Прывітанне" ||
+		got.Matches[0].StringID != 1 || got.Matches[0].Score != 100 {
+		t.Fatalf("by id: %d %s", res.StatusCode, b)
+	}
+	// The id alone is enough; the same unit is not repeated by the text match.
+	_, b = do(t, ts, "GET", "/api/crowdin/lookup?project=drg-rogue&stringId=1&text=Hello", nil)
+	got.Matches = nil
+	json.Unmarshal(b, &got)
+	if len(got.Matches) != 1 {
+		t.Errorf("id + text repeated the unit: %s", b)
+	}
+	_, b = do(t, ts, "GET", "/api/crowdin/lookup?project=drg-rogue&stringId=1", nil)
+	got.Matches = nil
+	json.Unmarshal(b, &got)
+	if len(got.Matches) != 1 || got.Matches[0].StringID != 1 {
+		t.Errorf("id alone: %s", b)
+	}
+	// String 2 has no translation, string 99 does not exist.
+	for _, id := range []string{"2", "99"} {
+		if _, b := do(t, ts, "GET", "/api/crowdin/lookup?project=drg-rogue&stringId="+id, nil); !strings.Contains(string(b), `"matches":[]`) {
+			t.Errorf("string %s matched: %s", id, b)
+		}
+	}
+	if res, _ := do(t, ts, "GET", "/api/crowdin/lookup?project=drg-rogue&stringId=abc", nil); res.StatusCode != http.StatusBadRequest {
+		t.Errorf("bad id: %d", res.StatusCode)
+	}
+	var all struct{ Entries []lookupEntry }
+	_, b = do(t, ts, "GET", "/api/crowdin/lookup.json?project=drg-rogue", nil)
+	json.Unmarshal(b, &all)
+	if len(all.Entries) != 1 || all.Entries[0].ID != 1 {
+		t.Errorf("lookup.json ids: %s", b)
+	}
+}

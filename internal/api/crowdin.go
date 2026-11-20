@@ -259,6 +259,9 @@ func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link
 		if err != nil {
 			return nil, err
 		}
+		if err := s.st.SetCrowdinIDs(ctx, p.ID, importer.CrowdinIDs(snap.Files)); err != nil {
+			return nil, err
+		}
 		if err := s.st.MarkPulled(ctx, p.ID, store.LinkCrowdin, time.Now().Unix()); err != nil {
 			return nil, err
 		}

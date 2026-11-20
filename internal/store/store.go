@@ -49,6 +49,9 @@ var schemaV7 string
 //go:embed schema_v8.sql
 var schemaV8 string
 
+//go:embed schema_v12.sql
+var schemaV12 string
+
 //go:embed schema_v11.sql
 var schemaV11 string
 
@@ -83,6 +86,7 @@ var migrations = []migration{
 	{sql: schemaV9},
 	{sql: schemaV10},
 	{sql: schemaV11},
+	{sql: schemaV12},
 }
 
 // backfillSourceHash fills units.source_hash for existing rows.

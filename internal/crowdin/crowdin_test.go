@@ -198,6 +198,9 @@ func TestPullSnapshot(t *testing.T) {
 			t.Errorf("unit %d = %+v, want %+v", i, u, w)
 		}
 	}
+	if f.Units[0].RemoteID != 11 || f.Units[1].RemoteID != 12 || f.Units[2].RemoteID != 13 {
+		t.Errorf("string ids = %d %d %d", f.Units[0].RemoteID, f.Units[1].RemoteID, f.Units[2].RemoteID)
+	}
 	if f.Units[0].Context != "ctx" {
 		t.Errorf("context lost: %+v", f.Units[0])
 	}

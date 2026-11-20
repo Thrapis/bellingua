@@ -119,3 +119,54 @@ func TestImportRemoteLang(t *testing.T) {
 		}
 	}
 }
+
+// A pull remembers each unit's Crowdin string id (matched by path and key),
+// replaces them on the next pull, and drops them with the project.
+func TestCrowdinStringIDs(t *testing.T) {
+	ctx, st, p, runner := setup(t)
+	files := []RemoteFile{{Path: "a.xlf", Units: []RemoteUnit{
+		{Key: "hello", Source: "Hello", RemoteID: 11},
+		{Key: "bye", Source: "Bye", RemoteID: 12},
+	}}}
+	if _, err := ImportFiles(ctx, st, runner, p.ID, files, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCrowdinIDs(ctx, p.ID, CrowdinIDs(files)); err != nil {
+		t.Fatal(err)
+	}
+	hello, bye := unitByKey(t, ctx, st, p.ID, "hello"), unitByKey(t, ctx, st, p.ID, "bye")
+	if id, ok, err := st.UnitByCrowdinID(ctx, p.ID, 11); err != nil || !ok || id != hello.ID {
+		t.Errorf("by id 11 = %d %v %v, want %d", id, ok, err, hello.ID)
+	}
+	if _, ok, _ := st.UnitByCrowdinID(ctx, p.ID, 99); ok {
+		t.Error("an unknown id matched")
+	}
+	if _, ok, _ := st.UnitByCrowdinID(ctx, p.ID+1, 11); ok {
+		t.Error("an id matched in another project")
+	}
+	all, err := st.CrowdinIDs(ctx, p.ID)
+	if err != nil || len(all) != 2 || all[bye.ID] != 12 {
+		t.Errorf("all ids = %v %v", all, err)
+	}
+
+	// The next pull: bye is gone from Crowdin, hello got a new id. Old rows must not linger.
+	files[0].Units = []RemoteUnit{{Key: "hello", Source: "Hello", RemoteID: 21}}
+	if _, err := ImportFiles(ctx, st, runner, p.ID, files, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetCrowdinIDs(ctx, p.ID, CrowdinIDs(files)); err != nil {
+		t.Fatal(err)
+	}
+	all, _ = st.CrowdinIDs(ctx, p.ID)
+	if len(all) != 1 || all[hello.ID] != 21 {
+		t.Errorf("after re-pull = %v", all)
+	}
+	if err := st.DeleteProject(ctx, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	st.R.QueryRowContext(ctx, "SELECT count(*) FROM unit_crowdin").Scan(&n)
+	if n != 0 {
+		t.Errorf("%d ids left after the project was deleted", n)
+	}
+}
