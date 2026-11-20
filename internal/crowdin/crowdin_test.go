@@ -337,3 +337,29 @@ func TestPullUsesHintWhenTotalsMissing(t *testing.T) {
 		t.Errorf("progress = %v", got)
 	}
 }
+
+// Strings Crowdin flags isHidden are left out of the pull and counted; their
+// translations never reach bellingua.
+func TestPullSkipsHiddenStrings(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/projects/7":
+			fmt.Fprint(w, `{"data":{"id":7,"name":"n","identifier":"n","sourceLanguageId":"en","targetLanguageIds":["be"]}}`)
+		case "/api/v2/projects/7/files":
+			fmt.Fprint(w, `{"data":[{"data":{"id":3,"path":"/a.xlf"}}]}`)
+		case "/api/v2/projects/7/strings":
+			fmt.Fprint(w, `{"data":[{"data":{"id":1,"fileId":3,"identifier":"shown","text":"Shown","isHidden":false}},{"data":{"id":2,"fileId":3,"identifier":"secret","text":"Secret","isHidden":true}}]}`)
+		case "/api/v2/projects/7/languages/be/translations":
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Бачны"}},{"data":{"stringId":2,"text":"Схаваны"}}]}`)
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	})
+	snap, err := c.Pull(context.Background(), 7, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Hidden != 1 || snap.Strings != 2 || len(snap.Files) != 1 || len(snap.Files[0].Units) != 1 || snap.Files[0].Units[0].Key != "shown" {
+		t.Fatalf("snapshot = %+v", snap)
+	}
+}

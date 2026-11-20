@@ -18,6 +18,7 @@ type Snapshot struct {
 	Files   []importer.RemoteFile
 	Strings int // strings read
 	Plural  int // plural strings left out (not supported yet)
+	Hidden  int // strings flagged hidden in Crowdin (left out)
 	Missing int // strings whose file is unknown (left out)
 	Refs    []RefSnapshot
 }
@@ -132,6 +133,10 @@ func (c *Client) PullWith(ctx context.Context, remoteID int64, lang string, refs
 	byFile := map[int64][]String{}
 	for _, s := range strs {
 		snap.Strings++
+		if s.Hidden {
+			snap.Hidden++
+			continue
+		}
 		if s.Plural {
 			snap.Plural++
 			continue

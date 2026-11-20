@@ -234,6 +234,7 @@ type String struct {
 	Text       string
 	Context    string
 	Plural     bool
+	Hidden     bool // flagged hidden in Crowdin
 }
 
 // plainText returns the string a "text" field holds, or false for a plural
@@ -256,12 +257,13 @@ func (c *Client) Strings(ctx context.Context, project int64) ([]String, error) {
 			Identifier string          `json:"identifier"`
 			Text       json.RawMessage `json:"text"`
 			Context    string          `json:"context"`
+			IsHidden   bool            `json:"isHidden"`
 		}
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return err
 		}
 		text, ok := plainText(s.Text)
-		out = append(out, String{ID: s.ID, FileID: s.FileID, Identifier: s.Identifier, Text: text, Context: s.Context, Plural: !ok})
+		out = append(out, String{ID: s.ID, FileID: s.FileID, Identifier: s.Identifier, Text: text, Context: s.Context, Plural: !ok, Hidden: s.IsHidden})
 		return nil
 	})
 	return out, err

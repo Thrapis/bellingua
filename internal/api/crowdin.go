@@ -222,6 +222,7 @@ type PullResult struct {
 	importer.Stats
 	Lang   string               `json:"lang"`
 	Plural int                  `json:"pluralSkipped"` // plural strings are not supported yet
+	Hidden int                  `json:"hiddenSkipped"` // strings Crowdin flags hidden are left out
 	Refs   []importer.LangStats `json:"refs,omitempty"`
 }
 
@@ -261,7 +262,7 @@ func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link
 		if err := s.st.MarkPulled(ctx, p.ID, store.LinkCrowdin, time.Now().Unix()); err != nil {
 			return nil, err
 		}
-		res := PullResult{Stats: stats, Lang: snap.Lang, Plural: snap.Plural}
+		res := PullResult{Stats: stats, Lang: snap.Lang, Plural: snap.Plural, Hidden: snap.Hidden}
 		for _, rs := range snap.Refs {
 			pr.Say("Reference language %s", rs.Lang)
 			ls, err := importer.ImportRemoteLang(ctx, s.st, p.ID, rs.Lang, rs.Files)
