@@ -269,20 +269,41 @@ func (c *Client) Strings(ctx context.Context, project int64) ([]String, error) {
 	return out, err
 }
 
+// Translation is a string's current translation into one language.
+type Translation struct {
+	Text string
+	At   int64 // when Crowdin made it (unix seconds), 0 = not given
+}
+
 // Translations maps string id to the current translation into lang. Plural
 // translations are left out.
 func (c *Client) Translations(ctx context.Context, project int64, lang string) (map[int64]string, error) {
-	out := map[int64]string{}
+	all, err := c.TranslationsAt(ctx, project, lang)
+	out := make(map[int64]string, len(all))
+	for id, t := range all {
+		out[id] = t.Text
+	}
+	return out, err
+}
+
+// TranslationsAt is Translations with the time each translation was made.
+func (c *Client) TranslationsAt(ctx context.Context, project int64, lang string) (map[int64]Translation, error) {
+	out := map[int64]Translation{}
 	err := c.list(ctx, fmt.Sprintf("/projects/%d/languages/%s/translations", project, url.PathEscape(lang)), nil, func(raw json.RawMessage) error {
 		var t struct {
-			StringID int64           `json:"stringId"`
-			Text     json.RawMessage `json:"text"`
+			StringID  int64           `json:"stringId"`
+			Text      json.RawMessage `json:"text"`
+			CreatedAt string          `json:"createdAt"`
 		}
 		if err := json.Unmarshal(raw, &t); err != nil {
 			return err
 		}
 		if text, ok := plainText(t.Text); ok {
-			out[t.StringID] = text
+			tr := Translation{Text: text}
+			if at, err := time.Parse(time.RFC3339, t.CreatedAt); err == nil {
+				tr.At = at.Unix()
+			}
+			out[t.StringID] = tr
 		}
 		return nil
 	})

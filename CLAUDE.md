@@ -452,6 +452,12 @@ the pieces are recovered with `model.SplitTarget`:
   `text` becomes optional), then the text matches without repeating it; `/lookup.json` entries carry `id`.
   The editor shows the id in the side-by-side textarea id (`area-<stringId>_<plural>`). Projects pulled
   before migration 12 get their ids on the next pull.
+- **Take newer Crowdin translations** (pull body `takeNewer`, a checkbox in the dialog, off by default and
+  not remembered): `Client.TranslationsAt` gives each translation's `createdAt`, `RemoteUnit.At`; with
+  `importer.RemoteOptions.TakeNewer` the merge has one more case: a human unit whose text differs from
+  Crowdin's and whose `updated_at` is older than `At` takes Crowdin's text and state (approved units too;
+  the old text stays in the history as for any re-import change; `Stats.Newer` counts them). An unknown
+  time (0), an equal or older one, or a same-text translation changes nothing. Tree imports never do this.
 - **Lookup for the crowdin-helper extension**: `GET /api/crowdin/lookup` (project
   identifier + source text; exact via `ExactMatches`, then the `tm.Manager` fuzzy index)
   and `/lookup.json` (every unit with a translation, ETag from `Rev` and `minState`).

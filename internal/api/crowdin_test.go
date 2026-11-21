@@ -40,7 +40,7 @@ func fakeCrowdin(t *testing.T, targets ...string) string {
 		case "/api/v2/projects/7/strings":
 			fmt.Fprint(w, `{"data":[{"data":{"id":1,"fileId":3,"identifier":"hello","text":"Hello"}},{"data":{"id":2,"fileId":3,"identifier":"bye","text":"Bye"}}]}`)
 		case "/api/v2/projects/7/languages/be/translations":
-			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Прывітанне"}}]}`)
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Прывітанне","createdAt":"2099-01-01T00:00:00+00:00"}}]}`)
 		case "/api/v2/projects/7/approvals":
 			fmt.Fprint(w, `{"data":[{"data":{"stringId":1}}]}`)
 		default:
@@ -341,5 +341,60 @@ func TestCrowdinLookupByStringID(t *testing.T) {
 	json.Unmarshal(b, &all)
 	if len(all.Entries) != 1 || all.Entries[0].ID != 1 {
 		t.Errorf("lookup.json ids: %s", b)
+	}
+}
+
+// "Take newer Crowdin translations": off, a pull keeps what was edited here;
+// on, Crowdin's different and newer text replaces it (approved too) and the
+// job result counts it.
+func TestCrowdinPullTakeNewer(t *testing.T) {
+	ts := crowdinServer(t, "secret-token", fakeCrowdin(t))
+	res, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7})
+	if res.StatusCode != http.StatusAccepted {
+		t.Fatalf("copy: %d %s", res.StatusCode, b)
+	}
+	var job map[string]any
+	json.Unmarshal(b, &job)
+	pid := "/api/projects/" + itoa(int64(job["project"].(float64)))
+	waitDone(t, ts, job["id"].(string))
+
+	var page unitsPage
+	_, b = do(t, ts, "GET", pid+"/units", nil)
+	json.Unmarshal(b, &page)
+	var hello int64
+	for _, r := range page.Rows {
+		if r.Key == "hello" {
+			hello = r.ID
+		}
+	}
+	if res, b := do(t, ts, "PUT", "/api/units/"+itoa(hello), map[string]any{"target": "Мая версія", "state": "approved"}); res.StatusCode != http.StatusOK {
+		t.Fatalf("save: %d %s", res.StatusCode, b)
+	}
+	target := func() string {
+		var u struct{ Tgt []model.Piece }
+		_, b := do(t, ts, "GET", "/api/units/"+itoa(hello), nil)
+		json.Unmarshal(b, &u)
+		if len(u.Tgt) == 0 {
+			return ""
+		}
+		return model.Plain(u.Tgt)
+	}
+	pull := func(body map[string]any) map[string]any {
+		t.Helper()
+		res, b := do(t, ts, "POST", pid+"/crowdin/pull", body)
+		if res.StatusCode != http.StatusAccepted {
+			t.Fatalf("pull: %d %s", res.StatusCode, b)
+		}
+		json.Unmarshal(b, &job)
+		j := waitDone(t, ts, job["id"].(string))
+		r, _ := j["result"].(map[string]any)
+		return r
+	}
+
+	if r := pull(nil); target() != "Мая версія" || r["Newer"].(float64) != 0 {
+		t.Fatalf("plain pull changed the local text: %q %v", target(), r)
+	}
+	if r := pull(map[string]any{"takeNewer": true}); target() != "Прывітанне" || r["Newer"].(float64) != 1 {
+		t.Fatalf("takeNewer: %q %v", target(), r)
 	}
 }

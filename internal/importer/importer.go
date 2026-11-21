@@ -62,6 +62,7 @@ type Stats struct {
 	Updated       int
 	SourceChanged int
 	Obsolete      int
+	Newer         int // human translations replaced by a newer remote one (TakeNewer)
 	Problems      int // targets rejected by the XLIFF reader (broken codes)
 	Duration      time.Duration
 }
@@ -71,6 +72,7 @@ type unit struct {
 	src, tgt     []model.Piece // tgt nil = no translation
 	state        model.State
 	mask         qa.Check
+	at           int64 // when the remote made this translation (unix seconds), 0 = unknown
 }
 
 type parsed struct {
@@ -131,7 +133,7 @@ func Import(ctx context.Context, st *store.Store, runner *qa.Runner, opt Options
 	}()
 	go func() { wg.Wait(); close(results) }()
 
-	stats, err := writeAll(ctx, st, runner, opt.ProjectID, opt.Format, paths, results, opt.Progress, log)
+	stats, err := writeAll(ctx, st, runner, opt.ProjectID, opt.Format, paths, results, opt.Progress, log, false)
 	stats.Duration = time.Since(start)
 	return stats, err
 }
@@ -139,7 +141,7 @@ func Import(ctx context.Context, st *store.Store, runner *qa.Runner, opt Options
 // writeAll is the writing half of an import: one transaction that creates the
 // file rows, then writes each parsed file as it arrives.
 func writeAll(ctx context.Context, st *store.Store, runner *qa.Runner, projectID int64, format string, paths []string,
-	results <-chan parsed, progress func(done, total int), log *slog.Logger) (Stats, error) {
+	results <-chan parsed, progress func(done, total int), log *slog.Logger, takeNewer bool) (Stats, error) {
 	var stats Stats
 	err := st.Write(ctx, func(tx *sql.Tx) error {
 		w, err := newWriter(ctx, tx, projectID, runner)
@@ -147,6 +149,7 @@ func writeAll(ctx context.Context, st *store.Store, runner *qa.Runner, projectID
 			return err
 		}
 		defer w.close()
+		w.takeNewer = takeNewer
 		// A fresh project is loaded in bulk mode (no triggers, one rebuild of
 		// FTS and counters at the end). A re-import touches few rows, so the
 		// triggers stay on and only the changed rows pay for maintenance.
@@ -294,6 +297,7 @@ type writer struct {
 	// hbase and hchg record a re-import's real changes in the history feed.
 	hbase, hchg *sql.Stmt
 	batch       string
+	takeNewer   bool // a newer remote translation replaces a human one (remote pulls only)
 }
 
 func newWriter(ctx context.Context, tx *sql.Tx, projectID int64, runner *qa.Runner) (*writer, error) {
@@ -470,6 +474,15 @@ func (w *writer) merge(fileID int64, r parsed, stats *Stats) error {
 		var tgtPieces []model.Piece
 		sourceChanged := src != e.source
 		switch {
+		case human && w.takeNewer && u.tgt != nil && u.at > e.updatedAt && !anyEq(model.Plain(u.tgt), e.target):
+			// The remote made a different translation after the last edit here.
+			tgt, tgtBlob, state = model.Plain(u.tgt), model.EncodePieces(u.tgt), u.state
+			tgtPieces = u.tgt
+			if sourceChanged {
+				changed = true
+				stats.SourceChanged++
+			}
+			stats.Newer++
 		case sourceChanged && human:
 			state, changed = model.Translated, true
 			stats.SourceChanged++

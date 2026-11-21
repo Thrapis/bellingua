@@ -371,7 +371,8 @@ export const api = {
   crowdin: (id: number) => request<CrowdinInfo>("GET", `/projects/${id}/crowdin`),
   linkCrowdin: (id: number, b: CrowdinTarget) => request<CrowdinLink>("PUT", `/projects/${id}/crowdin`, b),
   crowdinLanguages: (id: number) => request<CrowdinLanguages>("GET", `/projects/${id}/crowdin/languages`),
-  pullCrowdin: (id: number, refLangs?: string[]) => request<Job>("POST", `/projects/${id}/crowdin/pull`, { refLangs }),
+  pullCrowdin: (id: number, refLangs?: string[], takeNewer?: boolean) =>
+    request<Job>("POST", `/projects/${id}/crowdin/pull`, { refLangs, takeNewer }),
   copyCrowdin: (b: CrowdinTarget & { name?: string }) => request<Job>("POST", "/crowdin/projects", b),
   importDir: (id: number, b: { dir: string; format: string }) =>
     request<Job>("POST", `/projects/${id}/import`, b),

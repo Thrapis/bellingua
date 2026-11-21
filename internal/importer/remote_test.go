@@ -2,6 +2,7 @@ package importer
 
 import (
 	"testing"
+	"time"
 
 	"github.com/Thrapis/bellingua/internal/store"
 
@@ -168,5 +169,67 @@ func TestCrowdinStringIDs(t *testing.T) {
 	st.R.QueryRowContext(ctx, "SELECT count(*) FROM unit_crowdin").Scan(&n)
 	if n != 0 {
 		t.Errorf("%d ids left after the project was deleted", n)
+	}
+}
+
+// With TakeNewer, a remote translation that differs from a human one and is
+// newer than its last edit replaces it (approved ones too), the old text goes
+// to the history; an older or equal one, and a pull without the option, keep
+// the local text.
+func TestImportFilesTakeNewer(t *testing.T) {
+	ctx, st, p, runner := setup(t)
+	mk := func(at int64, tgt string) RemoteFile {
+		return RemoteFile{Path: "a.xlf", Units: []RemoteUnit{
+			{Key: "hello", Source: "Hello", Target: tgt, HasTarget: true, State: model.Translated, At: at},
+		}}
+	}
+	if _, err := ImportFiles(ctx, st, runner, p.ID, []RemoteFile{mk(0, "Прывітанне")}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A human edit here, and approval.
+	own := "Вітаю"
+	id := unitByKey(t, ctx, st, p.ID, "hello").ID
+	if _, err := st.SaveUnit(ctx, id, store.Save{Target: &own, State: model.Approved, Origin: "edit"}, runner); err != nil {
+		t.Fatal(err)
+	}
+	pull := func(opt RemoteOptions, f RemoteFile) Stats {
+		t.Helper()
+		s, err := ImportFilesOpt(ctx, st, runner, p.ID, []RemoteFile{f}, opt, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	text := func() string { return model.Plain(unitByKey(t, ctx, st, p.ID, "hello").Target) }
+	future := time.Now().Unix() + 3600
+
+	// Not asked for: the local text stays whatever the timestamp.
+	if s := pull(RemoteOptions{}, mk(future, "Ад Crowdin")); text() != "Вітаю" || s.Newer != 0 {
+		t.Fatalf("without the option: %q %+v", text(), s)
+	}
+	// Asked for, but Crowdin's is older (or unknown): kept.
+	for _, at := range []int64{0, 1} {
+		if s := pull(RemoteOptions{TakeNewer: true}, mk(at, "Ад Crowdin")); text() != "Вітаю" || s.Newer != 0 {
+			t.Fatalf("at=%d: %q %+v", at, text(), s)
+		}
+	}
+	// Asked for, newer and different: taken, even over approved; old text in history.
+	s := pull(RemoteOptions{TakeNewer: true}, mk(future, "Ад Crowdin"))
+	u := unitByKey(t, ctx, st, p.ID, "hello")
+	if model.Plain(u.Target) != "Ад Crowdin" || u.State != model.Translated || s.Newer != 1 {
+		t.Fatalf("newer: %q state %v %+v", model.Plain(u.Target), u.State, s)
+	}
+	found := false
+	for _, h := range u.History {
+		if h.Target != nil && *h.Target == "Вітаю" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the replaced text is not in the history: %+v", u.History)
+	}
+	// Same text again, newer stamp: nothing to do.
+	if s := pull(RemoteOptions{TakeNewer: true}, mk(future+10, "Ад Crowdin")); s.Newer != 0 || s.Updated != 0 {
+		t.Errorf("identical text counted: %+v", s)
 	}
 }

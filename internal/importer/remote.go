@@ -22,6 +22,7 @@ type RemoteUnit struct {
 	Target       string
 	HasTarget    bool
 	State        model.State // of the target; ignored without one
+	At           int64       // when the remote made the target (unix seconds), 0 = unknown
 }
 
 // RemoteFile is one source file of a remote project.
@@ -30,12 +31,26 @@ type RemoteFile struct {
 	Units []RemoteUnit
 }
 
+// RemoteOptions tunes ImportFilesOpt.
+type RemoteOptions struct {
+	// TakeNewer lets a remote translation that differs from a human one, and was
+	// made after the unit's last edit here, replace it (approved units too). The
+	// replaced text stays in the unit's history. Off, human work is never overwritten.
+	TakeNewer bool
+}
+
 // ImportFiles writes already fetched files into a project with exactly the
 // merge rules of a tree import (see the package comment): human work is never
 // overwritten, a changed source flags the unit, missing keys become obsolete.
 // Files are stored as Crowdin CSV, so export mirrors them as such.
 func ImportFiles(ctx context.Context, st *store.Store, runner *qa.Runner, projectID int64, files []RemoteFile,
 	progress func(done, total int), log *slog.Logger) (Stats, error) {
+	return ImportFilesOpt(ctx, st, runner, projectID, files, RemoteOptions{}, progress, log)
+}
+
+// ImportFilesOpt is ImportFiles with options.
+func ImportFilesOpt(ctx context.Context, st *store.Store, runner *qa.Runner, projectID int64, files []RemoteFile,
+	opt RemoteOptions, progress func(done, total int), log *slog.Logger) (Stats, error) {
 	start := time.Now()
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -48,7 +63,7 @@ func ImportFiles(ctx context.Context, st *store.Store, runner *qa.Runner, projec
 		paths[i] = f.Path
 		p := parsed{path: f.Path, format: CrowdinCSV, units: make([]unit, len(f.Units))}
 		for j, u := range f.Units {
-			x := unit{key: u.Key, context: u.Context, src: []model.Piece{{Text: u.Source}}}
+			x := unit{key: u.Key, context: u.Context, src: []model.Piece{{Text: u.Source}}, at: u.At}
 			if u.HasTarget && u.Target != "" {
 				x.tgt, x.state = []model.Piece{{Text: u.Target}}, u.State
 			}
@@ -58,7 +73,7 @@ func ImportFiles(ctx context.Context, st *store.Store, runner *qa.Runner, projec
 		results <- p
 	}
 	close(results)
-	stats, err := writeAll(ctx, st, runner, projectID, CrowdinCSV, paths, results, progress, log)
+	stats, err := writeAll(ctx, st, runner, projectID, CrowdinCSV, paths, results, progress, log, opt.TakeNewer)
 	stats.Duration = time.Since(start)
 	return stats, err
 }

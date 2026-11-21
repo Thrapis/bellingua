@@ -366,3 +366,31 @@ func TestPullSkipsHiddenStrings(t *testing.T) {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 }
+
+// The main language's translations carry the time Crowdin made them
+// (createdAt), so a pull can tell which side is newer.
+func TestPullCarriesTranslationTime(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/projects/7":
+			fmt.Fprint(w, `{"data":{"id":7,"name":"n","identifier":"n","sourceLanguageId":"en","targetLanguageIds":["be"]}}`)
+		case "/api/v2/projects/7/files":
+			fmt.Fprint(w, `{"data":[{"data":{"id":3,"path":"/a.xlf"}}]}`)
+		case "/api/v2/projects/7/strings":
+			fmt.Fprint(w, `{"data":[{"data":{"id":1,"fileId":3,"identifier":"a","text":"One"}},{"data":{"id":2,"fileId":3,"identifier":"b","text":"Two"}}]}`)
+		case "/api/v2/projects/7/languages/be/translations":
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Адзін","createdAt":"2026-11-19T10:30:00+00:00"}},{"data":{"stringId":2,"text":"Два","createdAt":"not a time"}}]}`)
+		default:
+			fmt.Fprint(w, `{"data":[]}`)
+		}
+	})
+	snap, err := c.Pull(context.Background(), 7, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := snap.Files[0].Units
+	want := time.Date(2026, 11, 19, 10, 30, 0, 0, time.UTC).Unix()
+	if u[0].At != want || u[1].At != 0 {
+		t.Errorf("At = %d %d, want %d 0", u[0].At, u[1].At, want)
+	}
+}

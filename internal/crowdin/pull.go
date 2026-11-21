@@ -88,7 +88,7 @@ func (c *Client) PullWith(ctx context.Context, remoteID int64, lang string, refs
 	}
 	c.Page = page("translations", stat.Translated)
 	say("translations")
-	tr, err := c.Translations(ctx, remoteID, lang)
+	tr, err := c.TranslationsAt(ctx, remoteID, lang)
 	if err != nil {
 		return snap, err
 	}
@@ -166,8 +166,8 @@ func (c *Client) PullWith(ctx context.Context, remoteID int64, lang string, refs
 			}
 			seen[key] = true
 			u := importer.RemoteUnit{Key: key, Context: s.Context, Source: s.Text, RemoteID: s.ID}
-			if t, ok := tr[s.ID]; ok && t != "" {
-				u.Target, u.HasTarget, u.State = t, true, model.Translated
+			if t, ok := tr[s.ID]; ok && t.Text != "" {
+				u.Target, u.HasTarget, u.State, u.At = t.Text, true, model.Translated, t.At
 				if ap[s.ID] {
 					u.State = model.Approved
 				}

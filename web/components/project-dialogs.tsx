@@ -331,6 +331,7 @@ export function CrowdinDialog({ open, onOpenChange, project }: DialogProps & { p
   const [org, setOrg] = useState("");
   const [lang, setLang] = useState("");
   const [name, setName] = useState("");
+  const [takeNewer, setTakeNewer] = useState(false); // per pull, never remembered
   const [refText, setRefText] = useState(""); // copy: comma-separated reference languages
   const [picked, setPicked] = useState<string[] | null>(null); // pull: null = the languages already held
   const langs = useQuery({
@@ -371,7 +372,7 @@ export function CrowdinDialog({ open, onOpenChange, project }: DialogProps & { p
     onError: (e) => toast.error(errText(e)),
   });
   const pull = useMutation({
-    mutationFn: () => api.pullCrowdin(project!.id, refs),
+    mutationFn: () => api.pullCrowdin(project!.id, refs, takeNewer),
     onSuccess: done,
     onError: (e) => toast.error(errText(e)),
   });
@@ -411,6 +412,19 @@ export function CrowdinDialog({ open, onOpenChange, project }: DialogProps & { p
                 {link.lastPull ? `Last pulled ${new Date(link.lastPull * 1000).toLocaleString()}.` : "Not pulled yet."}
               </p>
             </div>
+          )}
+          {project && link && (
+            <label className="flex items-start gap-2 text-sm">
+              <Checkbox checked={takeNewer} onCheckedChange={(v) => setTakeNewer(v === true)} className="mt-0.5" />
+              <span>
+                Take newer Crowdin translations
+                <span className="block text-xs text-muted-foreground">
+                  Where Crowdin&apos;s text differs from yours and was made after your last edit, it replaces yours,
+                  approved strings too. Your old text stays in the string&apos;s history. Off: your translations are
+                  never overwritten.
+                </span>
+              </span>
+            </label>
           )}
           {project && link && langs.data && langs.data.available.length > 0 && (
             <div className="grid gap-2 text-sm">

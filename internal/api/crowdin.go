@@ -147,7 +147,7 @@ func (s *Server) crowdinProjects(w http.ResponseWriter, r *http.Request) error {
 	if err := s.st.SetLink(r.Context(), l); err != nil {
 		return err
 	}
-	return s.startPull(w, p, l, b.RefLangs)
+	return s.startPull(w, p, l, b.RefLangs, false)
 }
 
 // crowdinLanguages tells the pull dialog which languages the Crowdin project
@@ -207,14 +207,15 @@ func (s *Server) pullCrowdin(w http.ResponseWriter, r *http.Request) error {
 	}
 	// The body is optional: reference languages to pull alongside.
 	var b struct {
-		RefLangs []string `json:"refLangs"`
+		RefLangs  []string `json:"refLangs"`
+		TakeNewer bool     `json:"takeNewer"` // a newer Crowdin translation replaces a human one
 	}
 	if r.ContentLength != 0 {
 		if err := decode(r, &b); err != nil {
 			return err
 		}
 	}
-	return s.startPull(w, p, l, b.RefLangs)
+	return s.startPull(w, p, l, b.RefLangs, b.TakeNewer)
 }
 
 // PullResult is the job result of a pull.
@@ -226,7 +227,7 @@ type PullResult struct {
 	Refs   []importer.LangStats `json:"refs,omitempty"`
 }
 
-func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link, refs []string) error {
+func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link, refs []string, takeNewer bool) error {
 	c, err := s.crowdinClient(l)
 	if err != nil {
 		return err
@@ -254,7 +255,7 @@ func (s *Server) startPull(w http.ResponseWriter, p *store.Project, l store.Link
 			return nil, crowdinFail(err)
 		}
 		pr.Say("Writing %d files", len(snap.Files))
-		stats, err := importer.ImportFiles(ctx, s.st, runner, p.ID, snap.Files,
+		stats, err := importer.ImportFilesOpt(ctx, s.st, runner, p.ID, snap.Files, importer.RemoteOptions{TakeNewer: takeNewer},
 			func(done, total int) { pr.Set(int64(done), int64(total)) }, s.log)
 		if err != nil {
 			return nil, err
