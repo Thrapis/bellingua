@@ -295,7 +295,9 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
         </span>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      {/* A size container: the source and translation boxes are capped at 35% of
+          its visible height (cqh), so the rest of it (30%, with the headers) always scrolls the panel itself. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [container-type:size]">
         {/* source */}
         <section className="border-b px-4 py-3">
           <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
@@ -313,7 +315,7 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
               <Copy />
             </IconButton>
           </div>
-          <div ref={sourceBox} className="max-h-72 overflow-y-auto text-[0.95rem] leading-relaxed">
+          <div ref={sourceBox} className="max-h-[35cqh] overflow-y-auto text-[0.95rem] leading-relaxed">
             {src ? (
               <PiecesView pieces={src} onCode={(c) => editor.current?.insert(c)} marks={marks} />
             ) : (
@@ -339,7 +341,7 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
             ref={editor}
             keys={keys}
             placeholder="Type the translation…"
-            className="bl-editor max-h-[45vh] min-h-24 overflow-y-auto"
+            className="bl-editor max-h-[35cqh] min-h-24 overflow-y-auto"
             onChange={(t) => {
               setText(t);
               onDraft(unitId, t === plain(savedTgt) ? undefined : t);
