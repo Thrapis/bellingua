@@ -321,6 +321,8 @@ export type CrowdinLink = {
 export type CrowdinInfo = { tokenSet: boolean; link: CrowdinLink | null };
 export type CrowdinTarget = { remoteId: number; organization?: string; targetLang?: string; refLangs?: string[] };
 export type CrowdinLanguages = { available: string[]; present: string[] };
+/** GET /units/{id}/crowdin/current: the translation Crowdin holds now for the string. */
+export type CrowdinCurrent = { stringId: number; found: boolean; text: string; approved: boolean; at: number };
 export type CrowdinPush = { stringId: number; translationId: number; target: string; approved: boolean; at: number };
 /** GET/POST /units/{id}/crowdin(/push): what the editor needs to push a unit to Crowdin. */
 export type UnitCrowdin = {
@@ -383,6 +385,7 @@ export const api = {
   crowdinLanguages: (id: number) => request<CrowdinLanguages>("GET", `/projects/${id}/crowdin/languages`),
   unitCrowdin: (id: number) => request<UnitCrowdin>("GET", `/units/${id}/crowdin`),
   pushUnitCrowdin: (id: number) => request<UnitCrowdin>("POST", `/units/${id}/crowdin/push`),
+  unitCrowdinCurrent: (id: number) => request<CrowdinCurrent>("GET", `/units/${id}/crowdin/current`),
   pullCrowdin: (id: number, refLangs?: string[], takeNewer?: boolean) =>
     request<Job>("POST", `/projects/${id}/crowdin/pull`, { refLangs, takeNewer }),
   copyCrowdin: (b: CrowdinTarget & { name?: string }) => request<Job>("POST", "/crowdin/projects", b),

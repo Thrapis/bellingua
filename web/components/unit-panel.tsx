@@ -35,7 +35,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PiecesView, StateBadge, stateLabel, type Mark } from "@/components/pieces";
 import { TermDialog } from "@/components/term-dialog";
 import { CompareDialog } from "@/components/compare-dialog";
-import { useConfirm } from "@/components/confirm";
 import { TMList } from "@/components/tm-section";
 import { Empty, PanelSection, PanelSections, usePanelOpen } from "@/components/panel-sections";
 import { TargetEditor, type EditorKeys, type TargetEditorHandle } from "@/components/target-editor";
@@ -153,7 +152,6 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
   // Push to Crowdin: offered when the project is linked and the unit was pulled
   // as a Crowdin string. The server pushes the saved text, never the draft.
   const qc = useQueryClient();
-  const confirm = useConfirm();
   const crowdinLink = useQuery({
     queryKey: ["crowdin", u?.project],
     queryFn: () => api.crowdin(u!.project),
@@ -172,20 +170,27 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
   const pushedCurrent =
     !!pushed && !!savedTgt && pushed.target === plain(savedTgt) && (u?.state !== "approved" || pushed.approved);
   const canPush = linked && !!crowdin.data?.stringId && !!savedTgt?.length;
-  const push = async () => {
-    const id = unitId;
+  // The push prompt compares Crowdin's text now with the saved one; it reads
+  // Crowdin afresh each time it opens.
+  const [pushAsk, setPushAsk] = useState<{ id: number; stringId: number; text: string; approve: boolean } | null>(null);
+  const crowdinNow = useQuery({
+    queryKey: ["crowdin-current", pushAsk?.id],
+    queryFn: () => api.unitCrowdinCurrent(pushAsk!.id),
+    enabled: !!pushAsk,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+  const push = () => {
     const info = crowdin.data;
-    if (!info || pushing) return;
-    const approve = u?.state === "approved";
-    if (
-      info.confirmPush &&
-      !(await confirm({
-        title: "Push to Crowdin?",
-        description: `The saved translation goes to Crowdin string ${info.stringId}${approve ? " and is approved there" : ""}. This changes the Crowdin project for everyone.`,
-        action: "Push",
-      }))
-    )
+    if (!info || pushing || !savedTgt) return;
+    if (!info.confirmPush) {
+      void doPush(unitId);
       return;
+    }
+    setPushAsk({ id: unitId, stringId: info.stringId, text: plain(savedTgt), approve: u?.state === "approved" });
+  };
+  const doPush = async (id: number) => {
     setPushing(true);
     try {
       const v = await api.pushUnitCrowdin(id);
@@ -649,6 +654,50 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
           </PanelSection>
         </PanelSections>
       </div>
+      {pushAsk && (
+        <CompareDialog
+          title="Push to Crowdin?"
+          old={crowdinNow.data?.found ? crowdinNow.data.text : ""}
+          current={pushAsk.text}
+          loading={crowdinNow.isPending}
+          label={`Your saved translation goes to Crowdin string ${pushAsk.stringId}${pushAsk.approve ? " and is approved there" : ""}; this changes the Crowdin project for everyone`}
+          legend={["Crowdin's current text", "your saved text"]}
+          oldLabel="On Crowdin now"
+          newLabel="Will be pushed"
+          note={
+            crowdinNow.isError ? (
+              <p className="text-xs text-destructive">
+                Could not read Crowdin&apos;s text: {(crowdinNow.error as Error).message}. You can still push.
+              </p>
+            ) : crowdinNow.data && !crowdinNow.data.found ? (
+              <p className="text-xs text-muted-foreground">Crowdin has no translation for this string yet.</p>
+            ) : crowdinNow.data ? (
+              <p className="text-xs text-muted-foreground">
+                On Crowdin: {crowdinNow.data.approved ? "approved" : "not approved"}
+                {crowdinNow.data.at ? `, made ${fmtTime(crowdinNow.data.at)}` : ""}.
+              </p>
+            ) : null
+          }
+          onClose={() => setPushAsk(null)}
+          footer={
+            <>
+              <Button variant="outline" onClick={() => setPushAsk(null)}>
+                Cancel
+              </Button>
+              <Button
+                autoFocus
+                onClick={() => {
+                  const id = pushAsk.id;
+                  setPushAsk(null);
+                  void doPush(id);
+                }}
+              >
+                <Upload /> {pushAsk.approve ? "Push and approve" : "Push"}
+              </Button>
+            </>
+          }
+        />
+      )}
       {compare && (
         <CompareDialog
           old={compare.target ?? ""}

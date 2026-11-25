@@ -467,7 +467,10 @@ the pieces are recovered with `model.SplitTarget`:
   `GET /api/units/{id}/crowdin` (`linked`, `stringId`, `pushed`, `current`, `confirmPush`) tells the
   editor whether Crowdin has the saved text. Crowdin's 400 is a 422 with its reason (a toast). The editor
   asks first unless `crowdin.confirmPush: false` (Settings, "Ask before pushing"; the key is removed when
-  turned back on). Needs the token's Translations scope with write access; pulling stays read-only.
+  turned back on): the prompt is the compare dialog (`compare-dialog.tsx`), Crowdin's text now against the
+  saved one, read afresh through `GET /api/units/{id}/crowdin/current` (`Client.Current`: the language
+  translations list filtered by `stringIds`, the text a pull would take, approved when the string has an
+  approval in the language). Needs the token's Translations scope with write access; pulling stays read-only.
 - **Lookup for the crowdin-helper extension**: `GET /api/crowdin/lookup` (project
   identifier + source text; exact via `ExactMatches`, then the `tm.Manager` fuzzy index)
   and `/lookup.json` (every unit with a translation, ETag from `Rev` and `minState`).

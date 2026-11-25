@@ -110,3 +110,44 @@ func (s *Server) pushUnitCrowdin(w http.ResponseWriter, r *http.Request) error {
 	view.Result = &crowdinPushedResult{Added: res.Added, Approved: res.Approved}
 	return ok(w, view)
 }
+
+// crowdinCurrent is the translation Crowdin holds now for a unit's string, for
+// the editor's "Compare with Crowdin".
+type crowdinCurrent struct {
+	StringID int64  `json:"stringId"`
+	Found    bool   `json:"found"`    // false: Crowdin has no translation for the string
+	Text     string `json:"text"`     // Crowdin's text, codes inline
+	Approved bool   `json:"approved"` // the string is approved on Crowdin
+	At       int64  `json:"at"`       // when Crowdin made it (unix seconds), 0 = not given
+}
+
+func (s *Server) unitCrowdinCurrent(w http.ResponseWriter, r *http.Request) error {
+	id, err := pathID(r, "id")
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	u, err := s.st.Unit(ctx, id, false)
+	if err != nil {
+		return err
+	}
+	view, l, err := s.unitCrowdinView(ctx, u)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !view.Linked:
+		return badRequest("this project is not linked to a Crowdin project")
+	case view.StringID == 0:
+		return badRequest("this string has no Crowdin string id; pull the project from Crowdin first")
+	}
+	c, err := s.crowdinClient(l)
+	if err != nil {
+		return err
+	}
+	tr, approved, found, err := c.Current(ctx, l.RemoteID, view.StringID, l.TargetLang)
+	if err != nil {
+		return crowdinFail(err)
+	}
+	return ok(w, crowdinCurrent{StringID: view.StringID, Found: found, Text: tr.Text, Approved: approved, At: tr.At})
+}

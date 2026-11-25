@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"time"
 )
 
 // PushResult is what Push did on Crowdin.
@@ -74,4 +75,43 @@ func (c *Client) Push(ctx context.Context, project, stringID int64, lang, text s
 	}
 	res.Approved = true
 	return res, nil
+}
+
+// Current is the translation Crowdin holds now for one string, as a pull would
+// read it: the language translations list filtered to that string, approved
+// when the string has an approval in lang. ok is false when it has no
+// translation (or only a plural one).
+func (c *Client) Current(ctx context.Context, project, stringID int64, lang string) (tr Translation, approved, ok bool, err error) {
+	sid := strconv.FormatInt(stringID, 10)
+	path := fmt.Sprintf("/projects/%d/languages/%s/translations", project, url.PathEscape(lang))
+	err = c.list(ctx, path, url.Values{"stringIds": {sid}}, func(raw json.RawMessage) error {
+		var t struct {
+			StringID  int64           `json:"stringId"`
+			Text      json.RawMessage `json:"text"`
+			CreatedAt string          `json:"createdAt"`
+		}
+		if err := json.Unmarshal(raw, &t); err != nil {
+			return err
+		}
+		if text, isPlain := plainText(t.Text); isPlain && t.StringID == stringID && !ok {
+			tr, ok = Translation{Text: text}, true
+			if at, err := time.Parse(time.RFC3339, t.CreatedAt); err == nil {
+				tr.At = at.Unix()
+			}
+		}
+		return nil
+	})
+	if err != nil || !ok {
+		return tr, false, ok, err
+	}
+	err = c.list(ctx, fmt.Sprintf("/projects/%d/approvals", project), url.Values{"stringId": {sid}, "languageId": {lang}}, func(raw json.RawMessage) error {
+		var a struct {
+			StringID int64 `json:"stringId"`
+		}
+		if json.Unmarshal(raw, &a) == nil && (a.StringID == stringID || a.StringID == 0) {
+			approved = true
+		}
+		return nil
+	})
+	return tr, approved, ok, err
 }

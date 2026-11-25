@@ -124,6 +124,7 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/projects/{pid}/crowdin/languages", s.crowdinLanguages)
 	h("GET /api/units/{id}/crowdin", s.getUnitCrowdin)
 	h("POST /api/units/{id}/crowdin/push", s.pushUnitCrowdin)
+	h("GET /api/units/{id}/crowdin/current", s.unitCrowdinCurrent)
 	h("POST /api/crowdin/projects", s.crowdinProjects)
 	// Read-only lookups for the crowdin-helper browser extension, with CORS for
 	// extension origins (and their preflights) only.

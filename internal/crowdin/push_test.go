@@ -133,3 +133,39 @@ func TestPushRefusedReason(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// Current reads one string's translation the way a pull does, filtered by
+// stringIds, plus whether the string is approved in that language.
+func TestCurrentTranslation(t *testing.T) {
+	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch r.URL.Path {
+		case "/api/v2/projects/7/languages/be/translations":
+			switch q.Get("stringIds") {
+			case "42":
+				fmt.Fprint(w, `{"data":[{"data":{"stringId":42,"translationId":5,"text":"Вітаю","createdAt":"2026-01-02T03:04:05+00:00"}}]}`)
+			case "43":
+				fmt.Fprint(w, `{"data":[{"data":{"stringId":43,"contentType":"application/vnd.crowdin.text+plural","plurals":[{"text":"x"}]}}]}`)
+			default:
+				fmt.Fprint(w, `{"data":[]}`)
+			}
+		case "/api/v2/projects/7/approvals":
+			if q.Get("stringId") == "42" && q.Get("languageId") == "be" {
+				fmt.Fprint(w, `{"data":[{"data":{"id":1,"stringId":42,"translationId":5}}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":[]}`)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+		}
+	})
+	tr, approved, ok, err := c.Current(context.Background(), 7, 42, "be")
+	if err != nil || !ok || tr.Text != "Вітаю" || !approved || tr.At != 1767323045 {
+		t.Fatalf("42: %+v approved=%v ok=%v err=%v", tr, approved, ok, err)
+	}
+	for _, id := range []int64{43, 44} { // plural, none
+		if _, _, ok, err := c.Current(context.Background(), 7, id, "be"); ok || err != nil {
+			t.Errorf("%d: ok=%v err=%v", id, ok, err)
+		}
+	}
+}

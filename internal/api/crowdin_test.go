@@ -542,3 +542,33 @@ func TestCrowdinPushUnit(t *testing.T) {
 		t.Fatalf("refused push recorded: %+v", v)
 	}
 }
+
+// "Compare with Crowdin" reads the string's translation from Crowdin now:
+// string 1 has Crowdin's approved text, string 2 none.
+func TestCrowdinCurrentUnit(t *testing.T) {
+	ts := crowdinServer(t, "secret-token", fakeCrowdin(t))
+	_, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7})
+	var job map[string]any
+	json.Unmarshal(b, &job)
+	pid := "/api/projects/" + itoa(int64(job["project"].(float64)))
+	waitDone(t, ts, job["id"].(string))
+	var page unitsPage
+	_, b = do(t, ts, "GET", pid+"/units", nil)
+	json.Unmarshal(b, &page)
+	ids := map[string]string{}
+	for _, r := range page.Rows {
+		ids[r.Key] = itoa(r.ID)
+	}
+	var cur crowdinCurrent
+	res, b := do(t, ts, "GET", "/api/units/"+ids["hello"]+"/crowdin/current", nil)
+	json.Unmarshal(b, &cur)
+	if res.StatusCode != 200 || !cur.Found || cur.Text != "Прывітанне" || !cur.Approved || cur.StringID != 1 || cur.At == 0 {
+		t.Fatalf("hello: %d %s", res.StatusCode, b)
+	}
+	cur = crowdinCurrent{}
+	res, b = do(t, ts, "GET", "/api/units/"+ids["bye"]+"/crowdin/current", nil)
+	json.Unmarshal(b, &cur)
+	if res.StatusCode != 200 || cur.Found || cur.StringID != 2 {
+		t.Fatalf("bye: %d %s", res.StatusCode, b)
+	}
+}
