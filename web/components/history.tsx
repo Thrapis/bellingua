@@ -6,7 +6,7 @@ import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, History as HistoryIcon } from "lucide-react";
 import { api, type HistoryBatch, type HistoryDay, type HistoryOrigin, type HistoryRow } from "@/lib/api";
-import { diffWords } from "@/lib/diff";
+import { Changes, DIFF } from "@/components/diff-view";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { StateDot, stateLabel } from "@/components/pieces";
@@ -246,31 +246,3 @@ function Entry({ pid, row }: { pid: number; row: HistoryRow }) {
 
 const ELLIPSIS = <span className="text-muted-foreground">…</span>;
 
-/** Tones of a change: green is new text, red is text that was removed. A replaced
- *  word shows both: the old one in red, struck through, then the new one in green. */
-const DIFF = {
-  added: "rounded-sm bg-emerald-500/20 text-emerald-800 no-underline dark:text-emerald-200",
-  removed: "rounded-sm bg-red-500/15 text-red-700 line-through decoration-red-500/60 dark:text-red-300",
-};
-
-/** The new version of a text with what changed against the old one marked. */
-function Changes({ old, text }: { old: string; text: string }) {
-  if (old === text) return text;
-  return diffWords(old, text).map((s, i) => {
-    switch (s.kind) {
-      case "added":
-        return <ins key={i} className={DIFF.added}>{s.text}</ins>;
-      case "removed":
-        return <del key={i} className={DIFF.removed}>{s.text}</del>;
-      case "replaced":
-        return (
-          <span key={i}>
-            <del className={DIFF.removed}>{s.old}</del>
-            <ins className={DIFF.added}>{s.text}</ins>
-          </span>
-        );
-      default:
-        return s.text;
-    }
-  });
-}

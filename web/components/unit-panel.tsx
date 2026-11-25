@@ -27,12 +27,13 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, termTargets, type MTResult, type MTServerStatus, type ProjectLang, type Piece, type Row, type State, type Term, type TermInput, type TermMatch, type Unit } from "@/lib/api";
+import { api, termTargets, type MTResult, type MTServerStatus, type HistoryEntry, type ProjectLang, type Piece, type Row, type State, type Term, type TermInput, type TermMatch, type Unit } from "@/lib/api";
 import { codesOf, plain, splitTarget } from "@/lib/pieces";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PiecesView, StateBadge, stateLabel, type Mark } from "@/components/pieces";
 import { TermDialog } from "@/components/term-dialog";
+import { CompareDialog } from "@/components/compare-dialog";
 import { TMList } from "@/components/tm-section";
 import { Empty, PanelSection, PanelSections, usePanelOpen } from "@/components/panel-sections";
 import { TargetEditor, type EditorKeys, type TargetEditorHandle } from "@/components/target-editor";
@@ -129,6 +130,7 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
   const editor = useRef<TargetEditorHandle>(null);
   const sourceBox = useRef<HTMLDivElement>(null);
   const [termDialog, setTermDialog] = useState<{ term?: Term; initial?: Partial<TermInput> } | null>(null);
+  const [compare, setCompare] = useState<HistoryEntry | null>(null);
   const [text, setText] = useState("");
   const loadedFor = useRef<number | null>(null);
 
@@ -551,6 +553,11 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
                     <div className="mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                       <span>{stateLabel[h.state]}</span>·<span>{h.origin}</span>·<span>{fmtTime(h.at)}</span>
                       <span className="flex-1" />
+                      {k > 0 && (h.target ?? "") !== plain(savedTgt) && (
+                        <button type="button" className="opacity-0 group-hover:opacity-100 hover:underline" onClick={() => setCompare(h)}>
+                          compare
+                        </button>
+                      )}
                       {h.target !== null && k > 0 && (
                         <button type="button" className="opacity-0 group-hover:opacity-100 hover:underline" onClick={() => apply(h.target!)}>
                           restore
@@ -567,6 +574,22 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
           </PanelSection>
         </PanelSections>
       </div>
+      {compare && (
+        <CompareDialog
+          old={compare.target ?? ""}
+          current={plain(savedTgt)}
+          label={`${stateLabel[compare.state]} · ${compare.origin} · ${fmtTime(compare.at)}`}
+          onRestore={
+            compare.target !== null
+              ? () => {
+                  apply(compare.target!);
+                  setCompare(null);
+                }
+              : undefined
+          }
+          onClose={() => setCompare(null)}
+        />
+      )}
       {termDialog && u && (
         <TermDialog
           project={u.project}
