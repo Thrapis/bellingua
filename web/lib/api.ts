@@ -233,6 +233,8 @@ export type Filter = {
   changed?: boolean;
   /** Strings whose source is identical to this unit's (itself included). */
   same?: number;
+  /** Strings a history group changed (HistoryBatch.key). */
+  batch?: string;
 };
 
 export class ApiError extends Error {
@@ -275,6 +277,7 @@ export function filterParams(f: Filter): URLSearchParams {
   if (f.errors) p.set("errors", "1");
   if (f.changed) p.set("changed", "1");
   if (f.same) p.set("same", String(f.same));
+  if (f.batch) p.set("batch", f.batch);
   return p;
 }
 

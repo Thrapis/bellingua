@@ -331,3 +331,26 @@ func (s *Store) BatchChanges(ctx context.Context, projectID int64, batch string)
 	}
 	return out, rows.Err()
 }
+
+// batchSpan is the time range a history group key can cover: an hour for
+// origin@hour, from its start for a NewBatch id or an import-unix one,
+// everything otherwise.
+func batchSpan(key string) (lo, hi int64) {
+	const all = int64(1) << 62
+	if i := strings.LastIndexByte(key, '@'); i >= 0 {
+		if h, err := strconv.ParseInt(key[i+1:], 10, 64); err == nil {
+			return h * 3600, (h + 1) * 3600
+		}
+		return 0, all
+	}
+	// kind-unix-hex (NewBatch) or kind-unix (an import).
+	parts := strings.Split(key, "-")
+	for _, i := range []int{len(parts) - 2, len(parts) - 1} {
+		if i >= 1 {
+			if at, err := strconv.ParseInt(parts[i], 10, 64); err == nil {
+				return at, all
+			}
+		}
+	}
+	return 0, all
+}

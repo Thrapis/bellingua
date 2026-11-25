@@ -572,3 +572,55 @@ func TestCrowdinCurrentUnit(t *testing.T) {
 		t.Fatalf("bye: %d %s", res.StatusCode, b)
 	}
 }
+
+// The editor opened from a history group lists the units that group changed:
+// ?batch=<key> on the units list and count, keyed as /history/days gives it.
+func TestUnitsByHistoryBatch(t *testing.T) {
+	ts := crowdinServer(t, "secret-token", fakeCrowdin(t))
+	_, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7})
+	var job map[string]any
+	json.Unmarshal(b, &job)
+	pid := "/api/projects/" + itoa(int64(job["project"].(float64)))
+	waitDone(t, ts, job["id"].(string))
+	var page unitsPage
+	_, b = do(t, ts, "GET", pid+"/units", nil)
+	json.Unmarshal(b, &page)
+	var bye string
+	for _, r := range page.Rows {
+		if r.Key == "bye" {
+			bye = itoa(r.ID)
+		}
+	}
+	if res, b := do(t, ts, "PUT", "/api/units/"+bye, map[string]any{"target": "Бывай", "state": "translated"}); res.StatusCode != 200 {
+		t.Fatalf("save: %d %s", res.StatusCode, b)
+	}
+	var days struct {
+		Days []struct {
+			Batches []struct{ Key, Origin string }
+		}
+	}
+	_, b = do(t, ts, "GET", pid+"/history/days?tz=0", nil)
+	json.Unmarshal(b, &days)
+	key := ""
+	for _, d := range days.Days {
+		for _, bt := range d.Batches {
+			if bt.Origin == "edit" {
+				key = bt.Key
+			}
+		}
+	}
+	if key == "" {
+		t.Fatalf("no edit group: %s", b)
+	}
+	page = unitsPage{}
+	res, b := do(t, ts, "GET", pid+"/units?batch="+url.QueryEscape(key), nil)
+	json.Unmarshal(b, &page)
+	if res.StatusCode != 200 || len(page.Rows) != 1 || itoa(page.Rows[0].ID) != bye {
+		t.Fatalf("units?batch: %d %s", res.StatusCode, b)
+	}
+	var cnt struct{ Count int64 }
+	_, b = do(t, ts, "GET", pid+"/count?batch="+url.QueryEscape(key), nil)
+	if json.Unmarshal(b, &cnt) != nil || cnt.Count != 1 {
+		t.Errorf("count?batch: %s", b)
+	}
+}

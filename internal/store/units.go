@@ -31,11 +31,14 @@ type Filter struct {
 	// LastOrigin keeps units whose latest history entry has this origin
 	// (import | edit | mt | tm | ai | bulk): "what the agent changed last".
 	LastOrigin string
-	States     []model.State
-	QA         qa.Check // units having any of these bits; qa.Check(^0) = any issue
-	Errors     bool     // units with a QA error
-	Changed    bool     // source changed by a re-import
-	SameAs     int64    // units whose source is identical to this unit's (itself included)
+	// Batch keeps units changed by one history group, keyed like HistoryBatch.Key:
+	// an explicit batch id (kind-unix-hex) or origin@hour for one-by-one saves.
+	Batch   string
+	States  []model.State
+	QA      qa.Check // units having any of these bits; qa.Check(^0) = any issue
+	Errors  bool     // units with a QA error
+	Changed bool     // source changed by a re-import
+	SameAs  int64    // units whose source is identical to this unit's (itself included)
 }
 
 // Sort is a list order. Every order is served by an index and paged by
@@ -169,6 +172,14 @@ func (f Filter) where() (string, []any) {
 	if f.LastOrigin != "" {
 		b.WriteString(" AND (SELECT origin FROM history h WHERE h.unit_id = u.id ORDER BY h.id DESC LIMIT 1) = ?")
 		args = append(args, f.LastOrigin)
+	}
+	if f.Batch != "" {
+		// The key bounds the time, so history_proj (project_id, at) narrows the scan;
+		// old_state IS NOT NULL is spelled as that partial index wants it.
+		lo, hi := batchSpan(f.Batch)
+		b.WriteString(` AND u.id IN (SELECT h.unit_id FROM history h WHERE h.project_id = ? AND h.old_state IS NOT NULL
+			AND h.at >= ? AND h.at < ? AND COALESCE(h.batch, h.origin || '@' || (h.at / 3600)) = ?)`)
+		args = append(args, f.ProjectID, lo, hi, f.Batch)
 	}
 	if f.Query != "" {
 		cond, a := match(f.Query, f.In, f.Regex)
@@ -465,7 +476,7 @@ func preview(blob []byte, plain string) ([]model.Piece, int, bool, error) {
 // Count returns how many units match f. Filters on location and state alone
 // are answered from the per-file counters without touching units.
 func (s *Store) Count(ctx context.Context, f Filter) (int64, error) {
-	if f.Query == "" && f.NotQuery == "" && f.UpdatedSince == 0 && f.LastOrigin == "" && f.QA == 0 && !f.Errors && !f.Changed && f.SameAs == 0 {
+	if f.Query == "" && f.NotQuery == "" && f.UpdatedSince == 0 && f.LastOrigin == "" && f.Batch == "" && f.QA == 0 && !f.Errors && !f.Changed && f.SameAs == 0 {
 		return s.countFromFiles(ctx, f)
 	}
 	where, args := f.where()

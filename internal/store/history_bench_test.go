@@ -81,3 +81,56 @@ func BenchmarkBatchChanges(b *testing.B) {
 		}
 	}
 }
+
+// The editor opened from a history group (Filter.Batch): the biggest explicit
+// batch of the project, and its newest group of one-by-one saves (origin@hour).
+func benchBatchKey(b *testing.B, st *Store, pid int64, explicit bool) string {
+	q := `SELECT batch FROM history WHERE project_id = ? AND old_state IS NOT NULL AND batch IS NOT NULL
+		GROUP BY batch ORDER BY count(*) DESC LIMIT 1`
+	if !explicit {
+		q = `SELECT origin || '@' || (at / 3600) FROM history WHERE project_id = ? AND old_state IS NOT NULL AND batch IS NULL
+			ORDER BY at DESC LIMIT 1`
+	}
+	var key string
+	if err := st.R.QueryRow(q, pid).Scan(&key); err != nil {
+		b.Skip("no such group in the history")
+	}
+	f := Filter{ProjectID: pid, Batch: key}
+	where, args := f.where()
+	rows, err := st.R.Query("EXPLAIN QUERY PLAN SELECT u.id FROM units u WHERE "+where+" ORDER BY u.project_id, u.file_id, u.ord LIMIT 201", args...)
+	if err != nil {
+		b.Fatal(err)
+	}
+	for rows.Next() {
+		var a, c, d int
+		var s string
+		rows.Scan(&a, &c, &d, &s)
+		b.Log(s)
+	}
+	rows.Close()
+	n, _ := st.Count(context.Background(), f)
+	b.Logf("group %s: %d units", key, n)
+	return key
+}
+
+func BenchmarkListBatchExplicit(b *testing.B) {
+	st, pid := benchStore(b)
+	benchList(b, Filter{Batch: benchBatchKey(b, st, pid, true)}, nil)
+}
+
+func BenchmarkListBatchHour(b *testing.B) {
+	st, pid := benchStore(b)
+	benchList(b, Filter{Batch: benchBatchKey(b, st, pid, false)}, nil)
+}
+
+func BenchmarkCountBatchExplicit(b *testing.B) {
+	st, pid := benchStore(b)
+	f := Filter{ProjectID: pid, Batch: benchBatchKey(b, st, pid, true)}
+	ctx := context.Background()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := st.Count(ctx, f); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

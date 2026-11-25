@@ -120,6 +120,12 @@ The global rules (`~/.claude/CLAUDE.md`) apply. This project adds:
   `Filter.Validate`'s error (400). `Count` skips the `files` counters when `NotQuery` is set.
   `replace_in_targets` with `regex` uses the same package: `find` is a pattern, `replace` a
   template (`$1`, `${name}`); empty matches are ignored.
+- **History group** (`Filter.Batch`, HTTP `batch=`; the History page's Editor link on each group): units a
+  group changed, keyed as `HistoryBatch.Key` (a `NewBatch` id `kind-unix-hex`, an import's `import-unix`, or
+  `origin@hour` for one-by-one saves). An `IN (SELECT unit_id FROM history ...)` with `old_state IS NOT NULL`
+  and an `at` range from the key (`batchSpan`), so `history_proj` narrows it; `Count` skips the `files`
+  counters. About 25 ms for a 4,205-unit bulk group, 5 ms for an hourly one (`BenchmarkListBatch*`). The editor
+  shows it as a removable chip and does not restore saved filters when a link brings one.
 - **Orders** (`store.Sort`): besides file order, `updated`/`old`
   (`units_updated`), `short`/`long` (`units_len`), `tshort`/`tlong`
   (`units_tlen`, partial on `target IS NOT NULL`, so untranslated units are left
