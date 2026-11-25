@@ -27,12 +27,18 @@ type Config struct {
 // CrowdinTokenEnv names the environment variable used when Crowdin.Token is empty.
 const CrowdinTokenEnv = "BELLINGUA_CROWDIN_TOKEN"
 
-// Crowdin holds the credentials for pulling Crowdin projects. Read-only scopes
-// are enough (README). The token is never stored in the database.
+// Crowdin holds the credentials for Crowdin projects. Read-only scopes are enough
+// to pull; pushing needs Translations write. The token is never stored in the database.
 type Crowdin struct {
 	Token   string `yaml:"token"`   // personal access token; else $BELLINGUA_CROWDIN_TOKEN
 	BaseURL string `yaml:"baseUrl"` // API root; default https://api.crowdin.com/api/v2 (Enterprise: set organization per link instead)
+	// ConfirmPush asks "Are you sure?" before the editor pushes a translation to
+	// Crowdin. Default true.
+	ConfirmPush *bool `yaml:"confirmPush"`
 }
+
+// AskBeforePush is ConfirmPush with its default.
+func (c Crowdin) AskBeforePush() bool { return c.ConfirmPush == nil || *c.ConfirmPush }
 
 // Lingvanex configures the local translation server that bellingua starts
 // and stops itself (third_party/lingvanex-server). Its address is the

@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   Check,
@@ -24,6 +24,7 @@ import {
   Sparkles,
   TriangleAlert,
   Undo2,
+  Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -34,6 +35,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { PiecesView, StateBadge, stateLabel, type Mark } from "@/components/pieces";
 import { TermDialog } from "@/components/term-dialog";
 import { CompareDialog } from "@/components/compare-dialog";
+import { useConfirm } from "@/components/confirm";
 import { TMList } from "@/components/tm-section";
 import { Empty, PanelSection, PanelSections, usePanelOpen } from "@/components/panel-sections";
 import { TargetEditor, type EditorKeys, type TargetEditorHandle } from "@/components/target-editor";
@@ -147,6 +149,56 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
 
   const check = useMemo(() => (src ? splitTarget(text, src) : null), [text, src]);
   const dirty = ready && text !== plain(savedTgt);
+
+  // Push to Crowdin: offered when the project is linked and the unit was pulled
+  // as a Crowdin string. The server pushes the saved text, never the draft.
+  const qc = useQueryClient();
+  const confirm = useConfirm();
+  const crowdinLink = useQuery({
+    queryKey: ["crowdin", u?.project],
+    queryFn: () => api.crowdin(u!.project),
+    enabled: !!u,
+    staleTime: 5 * 60_000,
+  });
+  const linked = !!crowdinLink.data?.link;
+  const crowdin = useQuery({
+    queryKey: ["unit-crowdin", unitId],
+    queryFn: () => api.unitCrowdin(unitId),
+    enabled: linked,
+    staleTime: 60_000,
+  });
+  const [pushing, setPushing] = useState(false);
+  const pushed = crowdin.data?.pushed;
+  const pushedCurrent =
+    !!pushed && !!savedTgt && pushed.target === plain(savedTgt) && (u?.state !== "approved" || pushed.approved);
+  const canPush = linked && !!crowdin.data?.stringId && !!savedTgt?.length;
+  const push = async () => {
+    const id = unitId;
+    const info = crowdin.data;
+    if (!info || pushing) return;
+    const approve = u?.state === "approved";
+    if (
+      info.confirmPush &&
+      !(await confirm({
+        title: "Push to Crowdin?",
+        description: `The saved translation goes to Crowdin string ${info.stringId}${approve ? " and is approved there" : ""}. This changes the Crowdin project for everyone.`,
+        action: "Push",
+      }))
+    )
+      return;
+    setPushing(true);
+    try {
+      const v = await api.pushUnitCrowdin(id);
+      qc.setQueryData(["unit-crowdin", id], v);
+      toast.success(v.result?.added ? "Pushed to Crowdin" : "Crowdin already had this text", {
+        description: v.result?.approved ? "Approved on Crowdin." : undefined,
+      });
+    } catch (e) {
+      toast.error("Crowdin did not take the push", { description: (e as Error).message });
+    } finally {
+      setPushing(false);
+    }
+  };
 
   const apply = (t: string) => {
     editor.current?.load(t, codesOf(src ?? []));
@@ -326,6 +378,27 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
               <IconButton label="Revert to saved" onClick={() => apply(plain(savedTgt))}>
                 <RotateCcw />
               </IconButton>
+            )}
+            {canPush && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Button size="sm" variant="outline" onClick={push} disabled={pushing || dirty}>
+                      {pushing ? <LoaderCircle className="animate-spin" /> : pushedCurrent ? <Check /> : <Upload />}
+                      {pushedCurrent ? "On Crowdin" : "Push"}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {dirty
+                    ? "Save first: the saved translation is what gets pushed"
+                    : pushedCurrent
+                      ? `Pushed ${fmtTime(pushed!.at)}; push again to re-send`
+                      : pushed
+                        ? `Pushed an older text ${fmtTime(pushed.at)}; push the saved one`
+                        : "Push the saved translation to Crowdin"}
+                </TooltipContent>
+              </Tooltip>
             )}
           </div>
         </section>

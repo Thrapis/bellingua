@@ -426,9 +426,10 @@ the pieces are recovered with `model.SplitTarget`:
 
 ### Crowdin link (`internal/crowdin`, `api/crowdin*.go`, `store/links.go`)
 
-- **Read-only client** (stdlib `net/http`, Crowdin API v2): project, files, strings,
+- **Client** (stdlib `net/http`, Crowdin API v2): reads project, files, strings,
   translations and approvals of one target language, paged by 500, a 429 retried
-  with `Retry-After`. Plural strings are skipped and counted. Tests use an `httptest` fake.
+  with `Retry-After`; `Push` is its only write. Validation answers (`errors[].error.errors[]`)
+  become the error message. Plural strings are skipped and counted. Tests use an `httptest` fake.
 - **Token** only from `crowdin.token` / `$BELLINGUA_CROWDIN_TOKEN`, never in the DB or an
   API answer. The request never names the host: crowdin.com, or
   `{organization}.api.crowdin.com` (`crowdin.BaseForOrg`), or the config's `baseUrl`.
@@ -458,6 +459,15 @@ the pieces are recovered with `model.SplitTarget`:
   Crowdin's and whose `updated_at` is older than `At` takes Crowdin's text and state (approved units too;
   the old text stays in the history as for any re-import change; `Stats.Newer` counts them). An unknown
   time (0), an equal or older one, or a same-text translation changes nothing. Tree imports never do this.
+- **Push one unit** (`api/crowdin_push.go`, the editor's Push button): `POST /api/units/{id}/crowdin/push` sends
+  the unit's *saved* plain target to its Crowdin string (`unit_crowdin`) in the link's target language.
+  `Client.Push` lists the string's translations first and reuses an identical one instead of adding a
+  duplicate; an approved unit is approved on Crowdin too (unless already). Each push is recorded in
+  `unit_pushes` (migration 13, a side table like `unit_crowdin`, one row per unit) so
+  `GET /api/units/{id}/crowdin` (`linked`, `stringId`, `pushed`, `current`, `confirmPush`) tells the
+  editor whether Crowdin has the saved text. Crowdin's 400 is a 422 with its reason (a toast). The editor
+  asks first unless `crowdin.confirmPush: false` (Settings, "Ask before pushing"; the key is removed when
+  turned back on). Needs the token's Translations scope with write access; pulling stays read-only.
 - **Lookup for the crowdin-helper extension**: `GET /api/crowdin/lookup` (project
   identifier + source text; exact via `ExactMatches`, then the `tm.Manager` fuzzy index)
   and `/lookup.json` (every unit with a translation, ETag from `Rev` and `minState`).

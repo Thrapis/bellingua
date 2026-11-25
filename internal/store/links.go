@@ -142,3 +142,42 @@ func (s *Store) CrowdinIDs(ctx context.Context, projectID int64) (map[int64]int6
 	}
 	return out, rows.Err()
 }
+
+// CrowdinStringID is the Crowdin string id a unit was pulled as.
+func (s *Store) CrowdinStringID(ctx context.Context, unitID int64) (id int64, ok bool, err error) {
+	err = s.R.QueryRowContext(ctx, "SELECT string_id FROM unit_crowdin WHERE unit_id = ?", unitID).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	return id, err == nil, err
+}
+
+// CrowdinPush is the last push of a unit's translation to Crowdin (migration 13).
+type CrowdinPush struct {
+	UnitID        int64  `json:"-"`
+	StringID      int64  `json:"stringId"`
+	TranslationID int64  `json:"translationId"`
+	Target        string `json:"target"`   // the plain text pushed
+	Approved      bool   `json:"approved"` // approved on Crowdin by the push
+	At            int64  `json:"at"`
+}
+
+// SetCrowdinPush records a push, replacing the unit's earlier one.
+func (s *Store) SetCrowdinPush(ctx context.Context, p CrowdinPush) error {
+	return s.Write(ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO unit_pushes
+			(unit_id, string_id, translation_id, target, approved, at) VALUES (?, ?, ?, ?, ?, ?)`,
+			p.UnitID, p.StringID, p.TranslationID, p.Target, p.Approved, p.At)
+		return err
+	})
+}
+
+// CrowdinPushOf is a unit's last push; ok is false when it was never pushed.
+func (s *Store) CrowdinPushOf(ctx context.Context, unitID int64) (p CrowdinPush, ok bool, err error) {
+	err = s.R.QueryRowContext(ctx, `SELECT unit_id, string_id, translation_id, target, approved, at
+		FROM unit_pushes WHERE unit_id = ?`, unitID).Scan(&p.UnitID, &p.StringID, &p.TranslationID, &p.Target, &p.Approved, &p.At)
+	if err == sql.ErrNoRows {
+		return p, false, nil
+	}
+	return p, err == nil, err
+}

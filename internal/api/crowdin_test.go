@@ -7,8 +7,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -396,5 +399,146 @@ func TestCrowdinPullTakeNewer(t *testing.T) {
 	}
 	if r := pull(map[string]any{"takeNewer": true}); target() != "Прывітанне" || r["Newer"].(float64) != 1 {
 		t.Fatalf("takeNewer: %q %v", target(), r)
+	}
+}
+
+// pushCrowdin is fakeCrowdin plus the write side Push uses. String 1 holds
+// translation 900 "Прывітанне" (approved); a POSTed text containing "BAD" is
+// refused the way Crowdin refuses a text (400 with a validation message).
+type pushRecorder struct {
+	mu        sync.Mutex
+	added     []map[string]any
+	approvals []map[string]any
+}
+
+func pushCrowdin(t *testing.T) (string, *pushRecorder) {
+	t.Helper()
+	inner, _ := url.Parse(strings.TrimSuffix(fakeCrowdin(t), "/api/v2"))
+	proxy := httputil.NewSingleHostReverseProxy(inner)
+	rec := &pushRecorder{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		write := func(list *[]map[string]any) map[string]any {
+			var b map[string]any
+			json.NewDecoder(r.Body).Decode(&b)
+			rec.mu.Lock()
+			*list = append(*list, b)
+			rec.mu.Unlock()
+			return b
+		}
+		switch {
+		case r.URL.Path == "/api/v2/projects/7/translations" && r.Method == http.MethodGet:
+			if q.Get("stringId") == "1" && q.Get("languageId") == "be" {
+				fmt.Fprint(w, `{"data":[{"data":{"id":900,"text":"Прывітанне"}}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":[]}`)
+		case r.URL.Path == "/api/v2/projects/7/translations" && r.Method == http.MethodPost:
+			if b := write(&rec.added); strings.Contains(fmt.Sprint(b["text"]), "BAD") {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"errors":[{"error":{"key":"text","errors":[{"code":"invalid","message":"Translation is not valid"}]}}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"id":901,"text":"x"}}`)
+		case r.URL.Path == "/api/v2/projects/7/approvals" && q.Get("translationId") != "":
+			if q.Get("translationId") == "900" {
+				fmt.Fprint(w, `{"data":[{"data":{"id":1,"translationId":900}}]}`)
+				return
+			}
+			fmt.Fprint(w, `{"data":[]}`)
+		case r.URL.Path == "/api/v2/projects/7/approvals" && r.Method == http.MethodPost:
+			write(&rec.approvals)
+			fmt.Fprint(w, `{"data":{"id":2}}`)
+		default:
+			proxy.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL + "/api/v2", rec
+}
+
+// Push to Crowdin from the editor: the saved text goes to its string, an
+// approved unit is approved there too, the push is remembered (current until
+// the text changes again), and a text Crowdin refuses comes back with its reason.
+func TestCrowdinPushUnit(t *testing.T) {
+	base, rec := pushCrowdin(t)
+	ts := crowdinServer(t, "secret-token", base)
+	_, b := do(t, ts, "POST", "/api/crowdin/projects", map[string]any{"remoteId": 7})
+	var job map[string]any
+	json.Unmarshal(b, &job)
+	pid := "/api/projects/" + itoa(int64(job["project"].(float64)))
+	waitDone(t, ts, job["id"].(string))
+	var page unitsPage
+	_, b = do(t, ts, "GET", pid+"/units", nil)
+	json.Unmarshal(b, &page)
+	ids := map[string]string{}
+	for _, r := range page.Rows {
+		ids[r.Key] = itoa(r.ID)
+	}
+	view := func(id string) unitCrowdin {
+		t.Helper()
+		var v unitCrowdin
+		res, b := do(t, ts, "GET", "/api/units/"+id+"/crowdin", nil)
+		if res.StatusCode != 200 || json.Unmarshal(b, &v) != nil {
+			t.Fatalf("view: %d %s", res.StatusCode, b)
+		}
+		return v
+	}
+	push := func(id string) (int, unitCrowdin, string) {
+		t.Helper()
+		var v unitCrowdin
+		res, b := do(t, ts, "POST", "/api/units/"+id+"/crowdin/push", nil)
+		json.Unmarshal(b, &v)
+		return res.StatusCode, v, string(b)
+	}
+
+	// "bye" (string 2) has no translation yet: nothing to push.
+	if v := view(ids["bye"]); !v.Linked || v.StringID != 2 || v.Pushed != nil || !v.ConfirmPush {
+		t.Fatalf("bye view = %+v", v)
+	}
+	if code, _, b := push(ids["bye"]); code != http.StatusBadRequest {
+		t.Fatalf("push without text: %d %s", code, b)
+	}
+
+	// A translated text is added, not approved.
+	if res, b := do(t, ts, "PUT", "/api/units/"+ids["bye"], map[string]any{"target": "Бывай", "state": "translated"}); res.StatusCode != 200 {
+		t.Fatalf("save: %d %s", res.StatusCode, b)
+	}
+	code, v, body := push(ids["bye"])
+	if code != 200 || !v.Current || v.Pushed == nil || v.Pushed.TranslationID != 901 || v.Result == nil || !v.Result.Added || v.Result.Approved {
+		t.Fatalf("push bye: %d %s", code, body)
+	}
+	if len(rec.added) != 1 || rec.added[0]["text"] != "Бывай" || rec.added[0]["stringId"] != float64(2) || rec.added[0]["languageId"] != "be" || len(rec.approvals) != 0 {
+		t.Fatalf("writes: added %v approvals %v", rec.added, rec.approvals)
+	}
+	if v := view(ids["bye"]); !v.Current || v.Pushed.Target != "Бывай" {
+		t.Fatalf("after push = %+v", v)
+	}
+	// Editing again makes the push stale.
+	do(t, ts, "PUT", "/api/units/"+ids["bye"], map[string]any{"target": "Бывай здаровы", "state": "translated"})
+	if v := view(ids["bye"]); v.Current || v.Pushed == nil {
+		t.Fatalf("stale push still current: %+v", v)
+	}
+
+	// "hello" is approved with Crowdin's own text: nothing added, approval kept.
+	code, v, body = push(ids["hello"])
+	if code != 200 || v.Result == nil || v.Result.Added || !v.Result.Approved || v.Pushed.TranslationID != 900 || len(rec.added) != 1 || len(rec.approvals) != 0 {
+		t.Fatalf("push hello: %d %s; added %v approvals %v", code, body, rec.added, rec.approvals)
+	}
+	// An approved new text is added and approved.
+	do(t, ts, "PUT", "/api/units/"+ids["hello"], map[string]any{"target": "Вітаю", "state": "approved"})
+	code, v, body = push(ids["hello"])
+	if code != 200 || !v.Result.Added || !v.Result.Approved || len(rec.approvals) != 1 || rec.approvals[0]["translationId"] != float64(901) {
+		t.Fatalf("push approved: %d %s; approvals %v", code, body, rec.approvals)
+	}
+
+	// Crowdin refuses: the reason reaches the editor, nothing is recorded.
+	do(t, ts, "PUT", "/api/units/"+ids["bye"], map[string]any{"target": "BAD text", "state": "translated"})
+	code, _, body = push(ids["bye"])
+	if code != http.StatusUnprocessableEntity || !strings.Contains(body, "Translation is not valid") {
+		t.Fatalf("refused push: %d %s", code, body)
+	}
+	if v := view(ids["bye"]); v.Current || v.Pushed.Target != "Бывай" {
+		t.Fatalf("refused push recorded: %+v", v)
 	}
 }

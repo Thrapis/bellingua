@@ -13,13 +13,13 @@ import (
 )
 
 // Crowdin links: a project pulled from a Crowdin project, and pulled again on
-// demand. Read-only towards Crowdin; the token lives in the config or the
+// demand (crowdin_push.go pushes single units back). The token lives in the config or the
 // environment and is never stored or returned.
 
 func (s *Server) crowdinClient(l store.Link) (*crowdin.Client, error) {
 	if s.config().Crowdin.Token == "" {
 		return nil, &httpError{code: http.StatusPreconditionFailed,
-			msg: "No Crowdin token: set crowdin.token in the config file or the BELLINGUA_CROWDIN_TOKEN environment variable (a personal access token with read-only scopes) and restart."}
+			msg: "No Crowdin token: set crowdin.token in the config file or the BELLINGUA_CROWDIN_TOKEN environment variable (a personal access token: read-only scopes to pull, Translations write to push) and restart."}
 	}
 	base := l.BaseURL
 	if base == "" {
@@ -29,11 +29,11 @@ func (s *Server) crowdinClient(l store.Link) (*crowdin.Client, error) {
 }
 
 // crowdinFail makes a Crowdin answer readable to the client: the user's own
-// token problems are 4xx for them, not a bellingua fault.
+// token problems and texts Crowdin refuses (400) are 4xx for them, not a bellingua fault.
 func crowdinFail(err error) error {
 	if ce, ok := err.(*crowdin.Error); ok {
 		code := http.StatusBadGateway
-		if ce.Status == http.StatusUnauthorized || ce.Status == http.StatusForbidden || ce.Status == http.StatusNotFound {
+		if ce.Status == http.StatusBadRequest || ce.Status == http.StatusUnauthorized || ce.Status == http.StatusForbidden || ce.Status == http.StatusNotFound {
 			code = http.StatusUnprocessableEntity
 		}
 		return &httpError{code: code, msg: ce.Error()}

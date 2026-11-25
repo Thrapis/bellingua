@@ -82,6 +82,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
   const [dataOn, setDataOn] = useState(!!b.data);
   const [data, setData] = useState(b.data ?? { ...emptyData, tokenSet: false });
   const [crowdinBase, setCrowdinBase] = useState(initial.crowdin.baseUrl);
+  const [confirmPush, setConfirmPush] = useState(initial.crowdin.confirmPush);
   const [logLevel, setLogLevel] = useState(initial.general.logLevel || "info");
 
   const save = useMutation({
@@ -98,13 +99,14 @@ function SettingsForm({ initial }: { initial: Settings }) {
             ? { url: data.url, app: data.app, folder: data.folder, caFile: data.caFile, timeout: data.timeout }
             : emptyData,
         },
-        crowdin: { baseUrl: crowdinBase.trim() },
+        crowdin: { baseUrl: crowdinBase.trim(), confirmPush },
       };
       return api.saveAppSettings(patch);
     },
     onSuccess: (s) => {
       qc.setQueryData(["settings"], s);
       qc.invalidateQueries({ queryKey: ["info"] }); // the backup card on the home page
+      qc.invalidateQueries({ queryKey: ["unit-crowdin"] }); // the editor asks before pushing or not
       toast.success("Settings saved", {
         description: s.restartRequired?.length ? `Applies after a restart: ${s.restartRequired.join(", ")}` : undefined,
       });
@@ -246,7 +248,7 @@ function SettingsForm({ initial }: { initial: Settings }) {
         )}
       </Section>
 
-      <Section title="Crowdin" hint="Used when copying or pulling a Crowdin project.">
+      <Section title="Crowdin" hint="Used when copying, pulling or pushing to a Crowdin project.">
         <Field label="API address" hint="Empty = crowdin.com. Crowdin Enterprise: https://{organization}.api.crowdin.com/api/v2">
           <Input value={crowdinBase} onChange={(e) => setCrowdinBase(e.target.value)} />
         </Field>
@@ -254,6 +256,13 @@ function SettingsForm({ initial }: { initial: Settings }) {
           {initial.crowdin.tokenSet
             ? "Token: set."
             : "Token: not set. Put it in crowdin.token of the config file or in BELLINGUA_CROWDIN_TOKEN, then restart."}
+        </p>
+        <label className="flex items-center gap-2 text-sm">
+          <Checkbox checked={confirmPush} onCheckedChange={(v) => setConfirmPush(v === true)} />
+          Ask before pushing a translation to Crowdin
+        </label>
+        <p className="text-xs text-muted-foreground">
+          Pulling needs only read scopes. Pushing from the editor needs the token&apos;s Translations scope with write access.
         </p>
       </Section>
 

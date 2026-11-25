@@ -1,10 +1,11 @@
-// Package crowdin is a small read-only client of Crowdin's REST API v2: just
+// Package crowdin is a small client of Crowdin's REST API v2: just
 // what pulling a project into bellingua needs (project, files, strings,
-// translations, approvals). It never writes to Crowdin; the token needs only
-// read scopes (see README).
+// translations, approvals), plus Push, its one write (one translation, and
+// its approval). Pulling needs only read scopes; Push needs Translations write.
 package crowdin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -76,6 +77,12 @@ func (e *Error) Error() string {
 
 // get fetches one URL, retrying a rate-limited (429) call a few times.
 func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, u, nil)
+}
+
+// do sends one request (a JSON body when body is not nil), retrying a
+// rate-limited (429) call a few times.
+func (c *Client) do(ctx context.Context, method, u string, body any) ([]byte, error) {
 	if c.Token == "" {
 		return nil, fmt.Errorf("crowdin: no token (set crowdin.token in the config or $%s)", TokenEnv)
 	}
@@ -88,17 +95,28 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 		wait = sleep
 	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		var rd io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			if err != nil {
+				return nil, err
+			}
+			rd = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, rd)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		resp, err := hc.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("crowdin: %w", err)
 		}
-		body, err := io.ReadAll(resp.Body)
+		out, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("crowdin: %w", err)
@@ -114,22 +132,56 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 			continue
 		}
 		if resp.StatusCode/100 != 2 {
-			var e struct {
-				Error struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			msg := strings.TrimSpace(string(body))
-			if json.Unmarshal(body, &e) == nil && e.Error.Message != "" {
-				msg = e.Error.Message
-			}
+			msg := errorMessage(out)
 			if len(msg) > 300 {
 				msg = msg[:300]
 			}
 			return nil, &Error{Status: resp.StatusCode, Message: msg}
 		}
-		return body, nil
+		return out, nil
 	}
+}
+
+// errorMessage reads Crowdin's error answer: {"error":{"message"}}, or the
+// validation form {"errors":[{"error":{"key","errors":[{"code","message"}]}}]}.
+func errorMessage(body []byte) string {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Errors []struct {
+			Error struct {
+				Key    string `json:"key"`
+				Errors []struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"errors"`
+			} `json:"error"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return strings.TrimSpace(string(body))
+	}
+	if e.Error.Message != "" {
+		return e.Error.Message
+	}
+	var msgs []string
+	for _, x := range e.Errors {
+		for _, y := range x.Error.Errors {
+			m := y.Message
+			if m == "" {
+				m = y.Code
+			}
+			if x.Error.Key != "" {
+				m = x.Error.Key + ": " + m
+			}
+			msgs = append(msgs, m)
+		}
+	}
+	if len(msgs) > 0 {
+		return strings.Join(msgs, "; ")
+	}
+	return strings.TrimSpace(string(body))
 }
 
 // list walks every page of a collection, calling fn on each item's "data".

@@ -291,7 +291,7 @@ export type Settings = {
     sftp: SftpSettings | null;
     data: DataSettings | null;
   };
-  crowdin: { baseUrl: string; tokenSet: boolean };
+  crowdin: { baseUrl: string; tokenSet: boolean; confirmPush: boolean };
   projects: string[];
   restartRequired?: string[];
 };
@@ -306,7 +306,7 @@ export type SettingsPatch = {
     sftp?: SftpSettings;
     data?: Omit<DataSettings, "tokenSet">;
   };
-  crowdin?: { baseUrl?: string };
+  crowdin?: { baseUrl?: string; confirmPush?: boolean };
 };
 
 export type CrowdinLink = {
@@ -321,6 +321,16 @@ export type CrowdinLink = {
 export type CrowdinInfo = { tokenSet: boolean; link: CrowdinLink | null };
 export type CrowdinTarget = { remoteId: number; organization?: string; targetLang?: string; refLangs?: string[] };
 export type CrowdinLanguages = { available: string[]; present: string[] };
+export type CrowdinPush = { stringId: number; translationId: number; target: string; approved: boolean; at: number };
+/** GET/POST /units/{id}/crowdin(/push): what the editor needs to push a unit to Crowdin. */
+export type UnitCrowdin = {
+  linked: boolean;
+  stringId: number; // 0: not pulled from Crowdin
+  confirmPush: boolean;
+  pushed: CrowdinPush | null;
+  current: boolean;
+  result?: { added: boolean; approved: boolean };
+};
 
 export const api = {
   info: () => request<Info>("GET", "/info"),
@@ -371,6 +381,8 @@ export const api = {
   crowdin: (id: number) => request<CrowdinInfo>("GET", `/projects/${id}/crowdin`),
   linkCrowdin: (id: number, b: CrowdinTarget) => request<CrowdinLink>("PUT", `/projects/${id}/crowdin`, b),
   crowdinLanguages: (id: number) => request<CrowdinLanguages>("GET", `/projects/${id}/crowdin/languages`),
+  unitCrowdin: (id: number) => request<UnitCrowdin>("GET", `/units/${id}/crowdin`),
+  pushUnitCrowdin: (id: number) => request<UnitCrowdin>("POST", `/units/${id}/crowdin/push`),
   pullCrowdin: (id: number, refLangs?: string[], takeNewer?: boolean) =>
     request<Job>("POST", `/projects/${id}/crowdin/pull`, { refLangs, takeNewer }),
   copyCrowdin: (b: CrowdinTarget & { name?: string }) => request<Job>("POST", "/crowdin/projects", b),
