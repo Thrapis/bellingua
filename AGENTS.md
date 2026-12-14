@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance for AI coding assistants working in this repository.
 
 ## What this is
 
@@ -47,7 +47,7 @@ API-only and `/` explains how to build.
 
 ## Working rules
 
-The global rules (`~/.claude/CLAUDE.md`) apply. This project adds:
+These project rules supplement any applicable global instructions:
 
 - **Never touch:**
   - `bellingua.db*` is the real corpus. Tests use fixtures or a temp DB; only the benchmarks read it,
