@@ -21,7 +21,7 @@ import { Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, Sele
 import { StateDot, stateLabel } from "@/components/pieces";
 
 /** URL patch: undefined removes a parameter. */
-export type FilterPatch = Partial<Record<"in" | "regex" | "nq" | "nin" | "state" | "qa" | "changed" | "same", string | undefined>>;
+export type FilterPatch = Partial<Record<"in" | "regex" | "nq" | "nin" | "state" | "qa" | "changed" | "same" | "batch", string | undefined>>;
 
 const FIELDS = [
   { id: "source", label: "Source" },
@@ -63,7 +63,7 @@ export function FilterMenu({ filter, qaChecks, langs, onChange }: Props) {
   const langCodes = langs.map((l) => l.lang);
   const setIn = (fields: string[]) => fields.length && onChange({ in: joinIn(fields, langCodes) });
   const active =
-    (filter.in ? 1 : 0) + (filter.regex ? 1 : 0) + (filter.nq ? 1 : 0) + (states.length ? 1 : 0) + (filter.qa ? 1 : 0) + (filter.changed ? 1 : 0) + (filter.same ? 1 : 0);
+    (filter.in ? 1 : 0) + (filter.regex ? 1 : 0) + (filter.nq ? 1 : 0) + (states.length ? 1 : 0) + (filter.qa ? 1 : 0) + (filter.changed ? 1 : 0) + (filter.same ? 1 : 0) + (filter.batch ? 1 : 0);
   const setStates = (s: State[]) => onChange({ state: s.length ? s.join(",") : undefined });
 
   return (
@@ -179,7 +179,7 @@ export function FilterMenu({ filter, qaChecks, langs, onChange }: Props) {
               size="sm"
               variant="ghost"
               className="justify-self-start"
-              onClick={() => onChange({ in: undefined, regex: undefined, nq: undefined, nin: undefined, state: undefined, qa: undefined, changed: undefined, same: undefined })}
+              onClick={() => onChange({ in: undefined, regex: undefined, nq: undefined, nin: undefined, state: undefined, qa: undefined, changed: undefined, same: undefined, batch: undefined })}
             >
               <X /> Reset filters
             </Button>
@@ -221,6 +221,7 @@ export function FilterMenu({ filter, qaChecks, langs, onChange }: Props) {
       {filter.qa && <Chip label={qaLabel(filter.qa, qaChecks)} onRemove={() => onChange({ qa: undefined })} />}
       {filter.changed && <Chip label="Source changed" onRemove={() => onChange({ changed: undefined })} />}
       {filter.same && <Chip label="Identical source" onRemove={() => onChange({ same: undefined })} />}
+      {filter.batch && <Chip label={batchLabel(filter.batch)} onRemove={() => onChange({ batch: undefined })} />}
     </>
   );
 }
@@ -272,4 +273,32 @@ export function SortMenu({ sort, onChange }: { sort: Sort; onChange: (s: Sort) =
       </DropdownMenuContent>
     </DropdownMenu>
   );
+}
+
+const ORIGIN_NAMES: Record<string, string> = {
+  ai: "AI agent",
+  mt: "Machine translation",
+  tm: "Translation memory",
+  bulk: "Bulk change",
+  edit: "Manual edit",
+  import: "Import",
+  sweep: "AI sweep",
+  revert: "Sweep revert",
+};
+
+/** Names a history group key: origin@hour (one-by-one saves) or kind-unix-hex. */
+function batchLabel(key: string): string {
+  const at = key.lastIndexOf("@");
+  const fmt = (s: number) => new Date(s * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+  if (at >= 0) {
+    const origin = key.slice(0, at);
+    const hour = Number(key.slice(at + 1));
+    const name = ORIGIN_NAMES[origin] ?? origin;
+    return Number.isFinite(hour) ? `History: ${name}, ${fmt(hour * 3600)} + 1 h` : `History: ${name}`;
+  }
+  // kind-unix-hex (a job, a bulk change) or kind-unix (an import).
+  const parts = key.split("-");
+  const t = [parts.length - 2, parts.length - 1].filter((i) => i >= 1).map((i) => Number(parts[i])).find((n) => Number.isInteger(n) && n > 0) ?? NaN;
+  const name = ORIGIN_NAMES[parts[0]] ?? parts[0];
+  return Number.isFinite(t) ? `History: ${name}, ${fmt(t)}` : `History: ${name}`;
 }

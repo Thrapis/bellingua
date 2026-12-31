@@ -1,10 +1,11 @@
-// Package crowdin is a small read-only client of Crowdin's REST API v2: just
+// Package crowdin is a small client of Crowdin's REST API v2: just
 // what pulling a project into bellingua needs (project, files, strings,
-// translations, approvals). It never writes to Crowdin; the token needs only
-// read scopes (see README).
+// translations, approvals), plus Push, its one write (one translation, and
+// its approval). Pulling needs only read scopes; Push needs Translations write.
 package crowdin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -30,6 +31,10 @@ type Client struct {
 	HTTP  *http.Client
 	// Page, when set, is told the running item count after each page of a list.
 	Page func(items int)
+
+	// Hint stands in for the totals Crowdin did not give (no progress scope):
+	// what an earlier pull left in bellingua, good enough for a progress bar.
+	Hint Stat
 	// Sleep waits out a 429; tests replace it.
 	Sleep func(context.Context, time.Duration) error
 }
@@ -72,6 +77,12 @@ func (e *Error) Error() string {
 
 // get fetches one URL, retrying a rate-limited (429) call a few times.
 func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, u, nil)
+}
+
+// do sends one request (a JSON body when body is not nil), retrying a
+// rate-limited (429) call a few times.
+func (c *Client) do(ctx context.Context, method, u string, body any) ([]byte, error) {
 	if c.Token == "" {
 		return nil, fmt.Errorf("crowdin: no token (set crowdin.token in the config or $%s)", TokenEnv)
 	}
@@ -84,17 +95,28 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 		wait = sleep
 	}
 	for attempt := 0; ; attempt++ {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		var rd io.Reader
+		if body != nil {
+			b, err := json.Marshal(body)
+			if err != nil {
+				return nil, err
+			}
+			rd = bytes.NewReader(b)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, rd)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 		req.Header.Set("Accept", "application/json")
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		resp, err := hc.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("crowdin: %w", err)
 		}
-		body, err := io.ReadAll(resp.Body)
+		out, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			return nil, fmt.Errorf("crowdin: %w", err)
@@ -110,22 +132,56 @@ func (c *Client) get(ctx context.Context, u string) ([]byte, error) {
 			continue
 		}
 		if resp.StatusCode/100 != 2 {
-			var e struct {
-				Error struct {
-					Message string `json:"message"`
-				} `json:"error"`
-			}
-			msg := strings.TrimSpace(string(body))
-			if json.Unmarshal(body, &e) == nil && e.Error.Message != "" {
-				msg = e.Error.Message
-			}
+			msg := errorMessage(out)
 			if len(msg) > 300 {
 				msg = msg[:300]
 			}
 			return nil, &Error{Status: resp.StatusCode, Message: msg}
 		}
-		return body, nil
+		return out, nil
 	}
+}
+
+// errorMessage reads Crowdin's error answer: {"error":{"message"}}, or the
+// validation form {"errors":[{"error":{"key","errors":[{"code","message"}]}}]}.
+func errorMessage(body []byte) string {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Errors []struct {
+			Error struct {
+				Key    string `json:"key"`
+				Errors []struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"errors"`
+			} `json:"error"`
+		} `json:"errors"`
+	}
+	if json.Unmarshal(body, &e) != nil {
+		return strings.TrimSpace(string(body))
+	}
+	if e.Error.Message != "" {
+		return e.Error.Message
+	}
+	var msgs []string
+	for _, x := range e.Errors {
+		for _, y := range x.Error.Errors {
+			m := y.Message
+			if m == "" {
+				m = y.Code
+			}
+			if x.Error.Key != "" {
+				m = x.Error.Key + ": " + m
+			}
+			msgs = append(msgs, m)
+		}
+	}
+	if len(msgs) > 0 {
+		return strings.Join(msgs, "; ")
+	}
+	return strings.TrimSpace(string(body))
 }
 
 // list walks every page of a collection, calling fn on each item's "data".
@@ -230,6 +286,7 @@ type String struct {
 	Text       string
 	Context    string
 	Plural     bool
+	Hidden     bool // flagged hidden in Crowdin
 }
 
 // plainText returns the string a "text" field holds, or false for a plural
@@ -252,31 +309,53 @@ func (c *Client) Strings(ctx context.Context, project int64) ([]String, error) {
 			Identifier string          `json:"identifier"`
 			Text       json.RawMessage `json:"text"`
 			Context    string          `json:"context"`
+			IsHidden   bool            `json:"isHidden"`
 		}
 		if err := json.Unmarshal(raw, &s); err != nil {
 			return err
 		}
 		text, ok := plainText(s.Text)
-		out = append(out, String{ID: s.ID, FileID: s.FileID, Identifier: s.Identifier, Text: text, Context: s.Context, Plural: !ok})
+		out = append(out, String{ID: s.ID, FileID: s.FileID, Identifier: s.Identifier, Text: text, Context: s.Context, Plural: !ok, Hidden: s.IsHidden})
 		return nil
 	})
 	return out, err
 }
 
+// Translation is a string's current translation into one language.
+type Translation struct {
+	Text string
+	At   int64 // when Crowdin made it (unix seconds), 0 = not given
+}
+
 // Translations maps string id to the current translation into lang. Plural
 // translations are left out.
 func (c *Client) Translations(ctx context.Context, project int64, lang string) (map[int64]string, error) {
-	out := map[int64]string{}
+	all, err := c.TranslationsAt(ctx, project, lang)
+	out := make(map[int64]string, len(all))
+	for id, t := range all {
+		out[id] = t.Text
+	}
+	return out, err
+}
+
+// TranslationsAt is Translations with the time each translation was made.
+func (c *Client) TranslationsAt(ctx context.Context, project int64, lang string) (map[int64]Translation, error) {
+	out := map[int64]Translation{}
 	err := c.list(ctx, fmt.Sprintf("/projects/%d/languages/%s/translations", project, url.PathEscape(lang)), nil, func(raw json.RawMessage) error {
 		var t struct {
-			StringID int64           `json:"stringId"`
-			Text     json.RawMessage `json:"text"`
+			StringID  int64           `json:"stringId"`
+			Text      json.RawMessage `json:"text"`
+			CreatedAt string          `json:"createdAt"`
 		}
 		if err := json.Unmarshal(raw, &t); err != nil {
 			return err
 		}
 		if text, ok := plainText(t.Text); ok {
-			out[t.StringID] = text
+			tr := Translation{Text: text}
+			if at, err := time.Parse(time.RFC3339, t.CreatedAt); err == nil {
+				tr.At = at.Unix()
+			}
+			out[t.StringID] = tr
 		}
 		return nil
 	})

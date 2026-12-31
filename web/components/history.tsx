@@ -4,9 +4,9 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, History as HistoryIcon } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronRight, History as HistoryIcon, SquarePen } from "lucide-react";
 import { api, type HistoryBatch, type HistoryDay, type HistoryOrigin, type HistoryRow } from "@/lib/api";
-import { diffWords } from "@/lib/diff";
+import { Changes, DIFF } from "@/components/diff-view";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { StateDot, stateLabel } from "@/components/pieces";
@@ -144,35 +144,44 @@ function Batch({ pid, day, batch }: { pid: number; day: HistoryDay; batch: Histo
   const [open, setOpen] = useState(false);
   return (
     <div>
-      <button type="button" onClick={() => setOpen(!open)} className="flex w-full items-start gap-2 px-3 py-2 text-left hover:bg-muted/40">
-        {open ? <ChevronDown className="mt-0.5 size-4 shrink-0" /> : <ChevronRight className="mt-0.5 size-4 shrink-0" />}
-        <span className="w-12 shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">{time(batch.last)}</span>
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-          <OriginChip origin={batch.origin} />
-          <span className="text-sm font-medium tabular-nums">
-            {batch.count.toLocaleString()} {batch.count === 1 ? "string" : "strings"}
-          </span>
-          {batch.transitions.map((t) => (
-            <span key={`${t.old}>${t.new}`} className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-              {t.old === t.new ? (
-                <>
-                  <StateDot state={t.new} />
-                  {stateLabel[t.new]}, text changed
-                </>
-              ) : (
-                <>
-                  <StateDot state={t.old} />
-                  {stateLabel[t.old]}
-                  <ArrowRight className="size-3" />
-                  <StateDot state={t.new} />
-                  {stateLabel[t.new]}
-                </>
-              )}
-              <span className="tabular-nums">· {t.count.toLocaleString()}</span>
+      <div className="flex items-start hover:bg-muted/40">
+        <button type="button" onClick={() => setOpen(!open)} className="flex min-w-0 flex-1 items-start gap-2 py-2 pl-3 text-left">
+          {open ? <ChevronDown className="mt-0.5 size-4 shrink-0" /> : <ChevronRight className="mt-0.5 size-4 shrink-0" />}
+          <span className="w-12 shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">{time(batch.last)}</span>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+            <OriginChip origin={batch.origin} />
+            <span className="text-sm font-medium tabular-nums">
+              {batch.count.toLocaleString()} {batch.count === 1 ? "string" : "strings"}
             </span>
-          ))}
-        </div>
-      </button>
+            {batch.transitions.map((t) => (
+              <span key={`${t.old}>${t.new}`} className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+                {t.old === t.new ? (
+                  <>
+                    <StateDot state={t.new} />
+                    {stateLabel[t.new]}, text changed
+                  </>
+                ) : (
+                  <>
+                    <StateDot state={t.old} />
+                    {stateLabel[t.old]}
+                    <ArrowRight className="size-3" />
+                    <StateDot state={t.new} />
+                    {stateLabel[t.new]}
+                  </>
+                )}
+                <span className="tabular-nums">· {t.count.toLocaleString()}</span>
+              </span>
+            ))}
+          </div>
+        </button>
+        <Link
+          href={`/editor?project=${pid}&batch=${encodeURIComponent(batch.key)}`}
+          title="Open these strings in the editor"
+          className="m-1.5 inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          <SquarePen className="size-3.5" /> Editor
+        </Link>
+      </div>
       {open && <Entries pid={pid} day={day} batch={batch} />}
     </div>
   );
@@ -246,31 +255,3 @@ function Entry({ pid, row }: { pid: number; row: HistoryRow }) {
 
 const ELLIPSIS = <span className="text-muted-foreground">…</span>;
 
-/** Tones of a change: green is new text, red is text that was removed. A replaced
- *  word shows both: the old one in red, struck through, then the new one in green. */
-const DIFF = {
-  added: "rounded-sm bg-emerald-500/20 text-emerald-800 no-underline dark:text-emerald-200",
-  removed: "rounded-sm bg-red-500/15 text-red-700 line-through decoration-red-500/60 dark:text-red-300",
-};
-
-/** The new version of a text with what changed against the old one marked. */
-function Changes({ old, text }: { old: string; text: string }) {
-  if (old === text) return text;
-  return diffWords(old, text).map((s, i) => {
-    switch (s.kind) {
-      case "added":
-        return <ins key={i} className={DIFF.added}>{s.text}</ins>;
-      case "removed":
-        return <del key={i} className={DIFF.removed}>{s.text}</del>;
-      case "replaced":
-        return (
-          <span key={i}>
-            <del className={DIFF.removed}>{s.old}</del>
-            <ins className={DIFF.added}>{s.text}</ins>
-          </span>
-        );
-      default:
-        return s.text;
-    }
-  });
-}

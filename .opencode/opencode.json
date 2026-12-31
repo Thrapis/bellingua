@@ -1,0 +1,102 @@
+{
+  "instructions": [
+    "~/.local/share/opencode/project-memory/bellingua/memory/MEMORY.md"
+  ],
+  "permissions": [
+    {
+      "action": "shell",
+      "resource": "git checkout *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git add *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "git commit *",
+      "effect": "allow"
+    },
+    {
+      "action": "shell",
+      "resource": "gh pr create --base main --head quality-of-life-features --title 'Quality of life: backup progress, file search, dashboard card' --body ' *",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "bellingua.db*",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "bellingua.db*",
+      "effect": "deny"
+    },
+    {
+      "action": "shell",
+      "resource": "git push *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git tag *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "git reset --hard *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "rm -rf *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "sqlite3 *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "go get *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "npm install *",
+      "effect": "ask"
+    },
+    {
+      "action": "shell",
+      "resource": "npm i *",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "go.mod",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "web/package.json",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": ".github/*",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": ".goreleaser.yaml",
+      "effect": "ask"
+    },
+    {
+      "action": "edit",
+      "resource": "internal/store/schema*.sql",
+      "effect": "ask"
+    }
+  ]
+}

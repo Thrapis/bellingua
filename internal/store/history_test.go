@@ -206,3 +206,63 @@ func TestHistoryListWindowsLongTexts(t *testing.T) {
 		t.Errorf("short row = %+v", rows)
 	}
 }
+
+// Filter.Batch lists the units a history group changed, by the same key the
+// history page shows: an explicit batch id, or origin@hour for one-by-one saves.
+func TestListByHistoryBatch(t *testing.T) {
+	ctx := context.Background()
+	st, p, runner, _ := histFixture(t)
+	tr := func(s string) *string { return &s }
+	u1, u2, u3 := unitID(t, st, p.ID, "1"), unitID(t, st, p.ID, "2"), unitID(t, st, p.ID, "3")
+	mtBatch := store.NewBatch("mt")
+	for _, id := range []int64{u1, u2} {
+		if _, err := st.SaveUnit(ctx, id, store.Save{Target: tr("Машына"), State: model.MT, Origin: "mt", Batch: mtBatch}, runner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.SaveUnit(ctx, u3, store.Save{Target: tr("Добра"), State: model.Translated, Origin: "ai"}, runner); err != nil {
+		t.Fatal(err)
+	}
+	days, _, err := st.HistoryDays(ctx, p.ID, 0, 0, 7)
+	if err != nil || len(days) != 1 {
+		t.Fatalf("days = %+v %v", days, err)
+	}
+	keys := map[string]string{}
+	for _, b := range days[0].Batches {
+		keys[b.Origin] = b.Key
+	}
+	if keys["mt"] != mtBatch || !strings.HasPrefix(keys["ai"], "ai@") {
+		t.Fatalf("keys = %v", keys)
+	}
+	ids := func(key string) []int64 {
+		t.Helper()
+		f := store.Filter{ProjectID: p.ID, Batch: key}
+		rows, _, err := st.List(ctx, f, store.SortFile, nil, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := st.Count(ctx, f)
+		if err != nil || n != int64(len(rows)) {
+			t.Fatalf("count %d vs %d rows: %v", n, len(rows), err)
+		}
+		var out []int64
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+	if got := ids(mtBatch); len(got) != 2 || got[0] != u1 || got[1] != u2 {
+		t.Errorf("mt batch = %v, want [%d %d]", got, u1, u2)
+	}
+	if got := ids(keys["ai"]); len(got) != 1 || got[0] != u3 {
+		t.Errorf("ai group = %v, want [%d]", got, u3)
+	}
+	// The import's first rows are not changes; an unknown key matches nothing.
+	if got := ids("import-1-x"); len(got) != 0 {
+		t.Errorf("unknown batch = %v", got)
+	}
+	// Combined with other filters as usual.
+	if rows, _, _ := st.List(ctx, store.Filter{ProjectID: p.ID, Batch: mtBatch, Query: "Да"}, store.SortFile, nil, 50); len(rows) != 1 || rows[0].ID != u1 {
+		t.Errorf("batch + query = %+v", rows)
+	}
+}

@@ -121,6 +121,10 @@ func (s *Server) Handler() http.Handler {
 	h("GET /api/projects/{pid}/crowdin", s.getCrowdin)
 	h("PUT /api/projects/{pid}/crowdin", s.putCrowdin)
 	h("POST /api/projects/{pid}/crowdin/pull", s.pullCrowdin)
+	h("GET /api/projects/{pid}/crowdin/languages", s.crowdinLanguages)
+	h("GET /api/units/{id}/crowdin", s.getUnitCrowdin)
+	h("POST /api/units/{id}/crowdin/push", s.pushUnitCrowdin)
+	h("GET /api/units/{id}/crowdin/current", s.unitCrowdinCurrent)
 	h("POST /api/crowdin/projects", s.crowdinProjects)
 	// Read-only lookups for the crowdin-helper browser extension, with CORS for
 	// extension origins (and their preflights) only.
@@ -296,7 +300,7 @@ func filter(p *store.Project, r *http.Request) (store.Filter, error) {
 	q := r.URL.Query()
 	f := store.Filter{ProjectID: p.ID, Dir: q.Get("dir"), Query: q.Get("q"), In: q.Get("in"),
 		Regex: q.Get("regex") == "1", NotQuery: q.Get("nq"), NotIn: q.Get("nin"),
-		Changed: q.Get("changed") == "1", Errors: q.Get("errors") == "1"}
+		Changed: q.Get("changed") == "1", Errors: q.Get("errors") == "1", Batch: q.Get("batch")}
 	if err := f.Validate(); err != nil {
 		return f, badRequest("%v", err)
 	}

@@ -233,6 +233,8 @@ export type Filter = {
   changed?: boolean;
   /** Strings whose source is identical to this unit's (itself included). */
   same?: number;
+  /** Strings a history group changed (HistoryBatch.key). */
+  batch?: string;
 };
 
 export class ApiError extends Error {
@@ -275,6 +277,7 @@ export function filterParams(f: Filter): URLSearchParams {
   if (f.errors) p.set("errors", "1");
   if (f.changed) p.set("changed", "1");
   if (f.same) p.set("same", String(f.same));
+  if (f.batch) p.set("batch", f.batch);
   return p;
 }
 
@@ -291,7 +294,7 @@ export type Settings = {
     sftp: SftpSettings | null;
     data: DataSettings | null;
   };
-  crowdin: { baseUrl: string; tokenSet: boolean };
+  crowdin: { baseUrl: string; tokenSet: boolean; confirmPush: boolean };
   projects: string[];
   restartRequired?: string[];
 };
@@ -306,7 +309,7 @@ export type SettingsPatch = {
     sftp?: SftpSettings;
     data?: Omit<DataSettings, "tokenSet">;
   };
-  crowdin?: { baseUrl?: string };
+  crowdin?: { baseUrl?: string; confirmPush?: boolean };
 };
 
 export type CrowdinLink = {
@@ -319,7 +322,35 @@ export type CrowdinLink = {
   lastPull: number; // unix seconds, 0 = never
 };
 export type CrowdinInfo = { tokenSet: boolean; link: CrowdinLink | null };
-export type CrowdinTarget = { remoteId: number; organization?: string; targetLang?: string };
+export type CrowdinTarget = { remoteId: number; organization?: string; targetLang?: string; refLangs?: string[] };
+export type CrowdinLanguages = { available: string[]; present: string[] };
+/** GET /units/{id}/crowdin/current: the translation Crowdin holds now for the string. */
+export type CrowdinCurrent = {
+  stringId: number;
+  found: boolean;
+  translationId: number;
+  text: string;
+  username: string;
+  approved: boolean;
+  at: number;
+  canApprove: boolean | null;
+};
+
+export type CrowdinPushOptions = {
+  approve: boolean;
+  savedText: string;
+  edit?: Pick<CrowdinCurrent, "translationId" | "text" | "approved">;
+};
+export type CrowdinPush = { stringId: number; translationId: number; target: string; approved: boolean; at: number };
+/** GET/POST /units/{id}/crowdin(/push): what the editor needs to push a unit to Crowdin. */
+export type UnitCrowdin = {
+  linked: boolean;
+  stringId: number; // 0: not pulled from Crowdin
+  confirmPush: boolean;
+  pushed: CrowdinPush | null;
+  current: boolean;
+  result?: { added: boolean; edited: boolean; approved: boolean; approvalError?: string };
+};
 
 export const api = {
   info: () => request<Info>("GET", "/info"),
@@ -369,7 +400,13 @@ export const api = {
   saveAppSettings: (b: SettingsPatch) => request<Settings>("PUT", "/settings", b),
   crowdin: (id: number) => request<CrowdinInfo>("GET", `/projects/${id}/crowdin`),
   linkCrowdin: (id: number, b: CrowdinTarget) => request<CrowdinLink>("PUT", `/projects/${id}/crowdin`, b),
-  pullCrowdin: (id: number) => request<Job>("POST", `/projects/${id}/crowdin/pull`),
+  crowdinLanguages: (id: number) => request<CrowdinLanguages>("GET", `/projects/${id}/crowdin/languages`),
+  unitCrowdin: (id: number) => request<UnitCrowdin>("GET", `/units/${id}/crowdin`),
+  pushUnitCrowdin: (id: number, options?: CrowdinPushOptions) =>
+    request<UnitCrowdin>("POST", `/units/${id}/crowdin/push`, options),
+  unitCrowdinCurrent: (id: number) => request<CrowdinCurrent>("GET", `/units/${id}/crowdin/current`),
+  pullCrowdin: (id: number, refLangs?: string[], takeNewer?: boolean) =>
+    request<Job>("POST", `/projects/${id}/crowdin/pull`, { refLangs, takeNewer }),
   copyCrowdin: (b: CrowdinTarget & { name?: string }) => request<Job>("POST", "/crowdin/projects", b),
   importDir: (id: number, b: { dir: string; format: string }) =>
     request<Job>("POST", `/projects/${id}/import`, b),

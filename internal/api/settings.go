@@ -71,8 +71,9 @@ type settingsOut struct {
 	} `json:"general"`
 	Backup  backupSettings `json:"backup"`
 	Crowdin struct {
-		BaseURL  string `json:"baseUrl"`
-		TokenSet bool   `json:"tokenSet"`
+		BaseURL     string `json:"baseUrl"`
+		TokenSet    bool   `json:"tokenSet"`
+		ConfirmPush bool   `json:"confirmPush"` // ask before the editor pushes to Crowdin
 	} `json:"crowdin"`
 	Projects        []string `json:"projects"`                  // every project name, for the backup choice
 	RestartRequired []string `json:"restartRequired,omitempty"` // PUT only: settings that apply after a restart
@@ -98,6 +99,7 @@ func (s *Server) settingsView(ctx context.Context) (settingsOut, error) {
 		o.Backup.Data = &dataSettings{URL: x.URL, App: x.App, Folder: x.Folder, CAFile: x.CAFile, Timeout: x.Timeout.String(), TokenSet: x.Token != ""}
 	}
 	o.Crowdin.BaseURL, o.Crowdin.TokenSet = c.Crowdin.BaseURL, c.Crowdin.Token != ""
+	o.Crowdin.ConfirmPush = c.Crowdin.AskBeforePush()
 	ps, err := s.st.Projects(ctx)
 	if err != nil {
 		return o, err
@@ -132,7 +134,8 @@ type settingsIn struct {
 		Data     *dataSettings `json:"data"`
 	} `json:"backup"`
 	Crowdin *struct {
-		BaseURL *string `json:"baseUrl"`
+		BaseURL     *string `json:"baseUrl"`
+		ConfirmPush *bool   `json:"confirmPush"`
 	} `json:"crowdin"`
 }
 
@@ -234,6 +237,13 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) error {
 			return badRequest("the Crowdin API address must start with https://")
 		}
 		set("crowdin.baseUrl", u)
+	}
+	if c := in.Crowdin; c != nil && c.ConfirmPush != nil {
+		if *c.ConfirmPush {
+			set("crowdin.confirmPush", nil) // the default
+		} else {
+			set("crowdin.confirmPush", false)
+		}
 	}
 	if len(edits) == 0 {
 		return badRequest("nothing to change")

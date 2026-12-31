@@ -67,7 +67,7 @@ type settingsResp struct {
 		Dir      string
 		Projects []string
 	}
-	Crowdin         struct{ TokenSet bool }
+	Crowdin         struct{ TokenSet, ConfirmPush bool }
 	Projects        []string
 	RestartRequired []string
 }
@@ -206,5 +206,28 @@ func TestSettingsSaveAnswerMatchesRead(t *testing.T) {
 	}
 	if o.Backup.Keep != 7 || o.Backup.Projects == nil {
 		t.Errorf("answer = %s", b)
+	}
+}
+
+// "Ask before pushing to Crowdin" is on by default; turning it off writes
+// confirmPush: false, turning it on again removes the key.
+func TestSettingsConfirmPush(t *testing.T) {
+	ts, path, _, _ := settingsServer(t)
+	if !getSettings(t, ts).Crowdin.ConfirmPush {
+		t.Fatal("confirmPush is off by default")
+	}
+	if res, b := do(t, ts, "PUT", "/api/settings", map[string]any{"crowdin": map[string]any{"confirmPush": false}}); res.StatusCode != 200 {
+		t.Fatalf("off: %d %s", res.StatusCode, b)
+	}
+	raw, _ := os.ReadFile(path)
+	if getSettings(t, ts).Crowdin.ConfirmPush || !strings.Contains(string(raw), "confirmPush: false") {
+		t.Fatalf("not turned off:\n%s", raw)
+	}
+	if res, b := do(t, ts, "PUT", "/api/settings", map[string]any{"crowdin": map[string]any{"confirmPush": true}}); res.StatusCode != 200 {
+		t.Fatalf("on: %d %s", res.StatusCode, b)
+	}
+	raw, _ = os.ReadFile(path)
+	if !getSettings(t, ts).Crowdin.ConfirmPush || strings.Contains(string(raw), "confirmPush") || !strings.Contains(string(raw), "secret-crowdin-token") {
+		t.Fatalf("not back to the default:\n%s", raw)
 	}
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowDownToLine,
   Check,
@@ -24,15 +24,18 @@ import {
   Sparkles,
   TriangleAlert,
   Undo2,
+  Upload,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, termTargets, type MTResult, type MTServerStatus, type ProjectLang, type Piece, type Row, type State, type Term, type TermInput, type TermMatch, type Unit } from "@/lib/api";
+import { api, termTargets, type CrowdinPushOptions, type MTResult, type MTServerStatus, type HistoryEntry, type ProjectLang, type Piece, type Row, type State, type Term, type TermInput, type TermMatch, type Unit } from "@/lib/api";
 import { codesOf, plain, splitTarget } from "@/lib/pieces";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PiecesView, StateBadge, stateLabel, type Mark } from "@/components/pieces";
 import { TermDialog } from "@/components/term-dialog";
+import { CompareDialog } from "@/components/compare-dialog";
 import { TMList } from "@/components/tm-section";
 import { Empty, PanelSection, PanelSections, usePanelOpen } from "@/components/panel-sections";
 import { TargetEditor, type EditorKeys, type TargetEditorHandle } from "@/components/target-editor";
@@ -62,6 +65,26 @@ type Props = {
 
 /** A term's translations to offer: the forms used in this string first, then the base translations. */
 const termChoices = (t: TermMatch) => [...new Set([...(t.inserts ?? []).filter(Boolean), ...termTargets(t)])];
+
+function CrowdinAuthor({ username, approved }: { username: string; approved: boolean }) {
+  let hash = 0;
+  for (const char of username.toLowerCase()) {
+    hash = Math.imul(hash, 31) + char.codePointAt(0)!;
+  }
+  const hue = (hash >>> 0) % 360;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-foreground ${approved ? "font-semibold" : ""}`}
+      style={{
+        backgroundColor: `hsl(${hue} 75% 50% / ${approved ? 0.22 : 0.1})`,
+        borderColor: `hsl(${hue} 75% 45% / ${approved ? 0.85 : 0.35})`,
+      }}
+    >
+      {approved && <ShieldCheck className="size-3.5" />}
+      @{username}
+    </span>
+  );
+}
 
 /**
  * True when the user is working in another field (the search box, a filter,
@@ -129,6 +152,7 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
   const editor = useRef<TargetEditorHandle>(null);
   const sourceBox = useRef<HTMLDivElement>(null);
   const [termDialog, setTermDialog] = useState<{ term?: Term; initial?: Partial<TermInput> } | null>(null);
+  const [compare, setCompare] = useState<HistoryEntry | null>(null);
   const [text, setText] = useState("");
   const loadedFor = useRef<number | null>(null);
 
@@ -145,6 +169,82 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
 
   const check = useMemo(() => (src ? splitTarget(text, src) : null), [text, src]);
   const dirty = ready && text !== plain(savedTgt);
+
+  // Push to Crowdin: offered when the project is linked and the unit was pulled
+  // as a Crowdin string. The server pushes the saved text, never the draft.
+  const qc = useQueryClient();
+  const crowdinLink = useQuery({
+    queryKey: ["crowdin", u?.project],
+    queryFn: () => api.crowdin(u!.project),
+    enabled: !!u,
+    staleTime: 5 * 60_000,
+  });
+  const linked = !!crowdinLink.data?.link;
+  const crowdin = useQuery({
+    queryKey: ["unit-crowdin", unitId],
+    queryFn: () => api.unitCrowdin(unitId),
+    enabled: linked,
+    staleTime: 60_000,
+  });
+  const [pushing, setPushing] = useState(false);
+  const pushed = crowdin.data?.pushed;
+  const pushedCurrent =
+    !!pushed && !!savedTgt && pushed.target === plain(savedTgt) && (u?.state !== "approved" || pushed.approved);
+  const canPush = linked && !!crowdin.data?.stringId && !!savedTgt?.length;
+  // The push prompt compares Crowdin's text now with the saved one; it reads
+  // Crowdin afresh each time it opens.
+  const [pushAsk, setPushAsk] = useState<{ id: number; stringId: number; text: string; approve: boolean } | null>(null);
+  const crowdinNow = useQuery({
+    queryKey: ["crowdin-current", pushAsk?.id],
+    queryFn: () => api.unitCrowdinCurrent(pushAsk!.id),
+    enabled: !!pushAsk,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+  });
+  const openPushComparison = () => {
+    const info = crowdin.data;
+    if (!info || pushing || !savedTgt) return;
+    setPushAsk({ id: unitId, stringId: info.stringId, text: plain(savedTgt), approve: u?.state === "approved" });
+  };
+  const push = () => {
+    const info = crowdin.data;
+    if (!info || pushing || !savedTgt) return;
+    if (!info.confirmPush) {
+      void doPush(unitId);
+      return;
+    }
+    openPushComparison();
+  };
+  const doPush = async (id: number, options?: CrowdinPushOptions) => {
+    setPushing(true);
+    try {
+      const v = await api.pushUnitCrowdin(id, options);
+      qc.setQueryData(["unit-crowdin", id], v);
+      const title = v.result?.edited ? "Edited on Crowdin" : v.result?.added ? "Pushed to Crowdin" : "Crowdin already had this text";
+      if (v.result?.approvalError) {
+        toast.warning(`${title}; approval failed`, { description: v.result.approvalError });
+      } else {
+        toast.success(title, { description: v.result?.approved ? "Approved on Crowdin." : undefined });
+      }
+    } catch (e) {
+      toast.error("Crowdin did not take the push", { description: (e as Error).message });
+    } finally {
+      setPushing(false);
+    }
+  };
+  const remote = crowdinNow.data;
+  const approveOnCrowdin = !!pushAsk?.approve && remote?.canApprove !== false;
+  const canEditCrowdin = !!remote?.translationId && remote.found && remote.text !== pushAsk?.text;
+  const submitCrowdin = (edit: boolean) => {
+    if (!pushAsk) return;
+    const options: CrowdinPushOptions = { approve: approveOnCrowdin, savedText: pushAsk.text };
+    if (edit && remote) {
+      options.edit = { translationId: remote.translationId, text: remote.text, approved: remote.approved };
+    }
+    setPushAsk(null);
+    void doPush(pushAsk.id, options);
+  };
 
   const apply = (t: string) => {
     editor.current?.load(t, codesOf(src ?? []));
@@ -241,7 +341,9 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
         </span>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+      {/* A size container: the source and translation boxes are capped at 35% of
+          its visible height (cqh), so the rest of it (30%, with the headers) always scrolls the panel itself. */}
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto [container-type:size]">
         {/* source */}
         <section className="border-b px-4 py-3">
           <div className="mb-1 flex items-center gap-2 text-xs text-muted-foreground">
@@ -259,7 +361,7 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
               <Copy />
             </IconButton>
           </div>
-          <div ref={sourceBox} className="max-h-72 overflow-y-auto text-[0.95rem] leading-relaxed">
+          <div ref={sourceBox} className="max-h-[35cqh] overflow-y-auto text-[0.95rem] leading-relaxed">
             {src ? (
               <PiecesView pieces={src} onCode={(c) => editor.current?.insert(c)} marks={marks} />
             ) : (
@@ -285,7 +387,7 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
             ref={editor}
             keys={keys}
             placeholder="Type the translation…"
-            className="bl-editor max-h-[45vh] min-h-24 overflow-y-auto"
+            className="bl-editor max-h-[35cqh] min-h-24 overflow-y-auto"
             onChange={(t) => {
               setText(t);
               onDraft(unitId, t === plain(savedTgt) ? undefined : t);
@@ -324,6 +426,32 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
               <IconButton label="Revert to saved" onClick={() => apply(plain(savedTgt))}>
                 <RotateCcw />
               </IconButton>
+            )}
+            {canPush && (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Button size="sm" variant="outline" onClick={push} disabled={pushing || dirty}>
+                      {pushing ? <LoaderCircle className="animate-spin" /> : pushedCurrent ? <Check /> : <Upload />}
+                      {pushedCurrent ? "On Crowdin" : "Push"}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {dirty
+                    ? "Save first: the saved translation is what gets pushed"
+                    : pushedCurrent
+                      ? `Pushed ${fmtTime(pushed!.at)}; push again to re-send`
+                      : pushed
+                        ? `Pushed an older text ${fmtTime(pushed.at)}; push the saved one`
+                        : "Push the saved translation to Crowdin"}
+                </TooltipContent>
+              </Tooltip>
+            )}
+            {canPush && crowdin.data?.confirmPush === false && (
+              <Button size="sm" variant="ghost" onClick={openPushComparison} disabled={pushing || dirty}>
+                Compare with Crowdin
+              </Button>
             )}
           </div>
         </section>
@@ -551,6 +679,11 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
                     <div className="mb-0.5 flex items-center gap-2 text-[11px] text-muted-foreground">
                       <span>{stateLabel[h.state]}</span>·<span>{h.origin}</span>·<span>{fmtTime(h.at)}</span>
                       <span className="flex-1" />
+                      {k > 0 && (h.target ?? "") !== plain(savedTgt) && (
+                        <button type="button" className="opacity-0 group-hover:opacity-100 hover:underline" onClick={() => setCompare(h)}>
+                          compare
+                        </button>
+                      )}
                       {h.target !== null && k > 0 && (
                         <button type="button" className="opacity-0 group-hover:opacity-100 hover:underline" onClick={() => apply(h.target!)}>
                           restore
@@ -567,6 +700,71 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
           </PanelSection>
         </PanelSections>
       </div>
+      {pushAsk && (
+        <CompareDialog
+          title="Push to Crowdin?"
+          old={remote?.found ? remote.text : ""}
+          current={pushAsk.text}
+          loading={crowdinNow.isPending}
+          label={`Your saved translation goes to Crowdin string ${pushAsk.stringId}; this changes the Crowdin project for everyone`}
+          legend={["Crowdin's current text", "your saved text"]}
+          oldLabel="On Crowdin now"
+          newLabel="Will be pushed"
+          note={
+            crowdinNow.isError ? (
+              <p className="text-xs text-destructive">
+                Could not read Crowdin&apos;s text: {(crowdinNow.error as Error).message}. You can still push.
+              </p>
+            ) : remote && !remote.found ? (
+              <p className="text-xs text-muted-foreground">Crowdin has no translation for this string yet.</p>
+            ) : remote ? (
+              <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {remote.username
+                  ? <CrowdinAuthor username={remote.username} approved={remote.approved} />
+                  : "Author unavailable"}
+                {remote.approved && <span className="font-semibold text-foreground">Approved</span>}
+                {remote.at ? `· ${fmtTime(remote.at)}` : null}
+              </p>
+            ) : null
+          }
+          onClose={() => setPushAsk(null)}
+          footer={
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
+              {!crowdinNow.isPending && remote?.canApprove !== false && (
+                <label className="mr-auto flex items-center gap-2 text-xs">
+                  <Checkbox checked={approveOnCrowdin} onCheckedChange={(checked) => setPushAsk({ ...pushAsk, approve: checked === true })} />
+                  {remote?.canApprove ? "Approve on Crowdin" : "Try to approve (permissions unverified)"}
+                </label>
+              )}
+              <Button variant="outline" onClick={() => setPushAsk(null)}>Cancel</Button>
+              {canEditCrowdin && (
+                <Button variant="outline" onClick={() => submitCrowdin(true)}>
+                  <Pencil /> {approveOnCrowdin ? "Edit current & approve" : "Edit current translation"}
+                </Button>
+              )}
+              <Button autoFocus disabled={crowdinNow.isPending} onClick={() => submitCrowdin(false)}>
+                <Upload /> {approveOnCrowdin ? "Push & approve" : "Push"}
+              </Button>
+            </div>
+          }
+        />
+      )}
+      {compare && (
+        <CompareDialog
+          old={compare.target ?? ""}
+          current={plain(savedTgt)}
+          label={`${stateLabel[compare.state]} · ${compare.origin} · ${fmtTime(compare.at)}`}
+          onRestore={
+            compare.target !== null
+              ? () => {
+                  apply(compare.target!);
+                  setCompare(null);
+                }
+              : undefined
+          }
+          onClose={() => setCompare(null)}
+        />
+      )}
       {termDialog && u && (
         <TermDialog
           project={u.project}

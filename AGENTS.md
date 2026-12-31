@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance for AI coding assistants working in this repository.
 
 ## What this is
 
@@ -47,7 +47,7 @@ API-only and `/` explains how to build.
 
 ## Working rules
 
-The global rules (`~/.claude/CLAUDE.md`) apply. This project adds:
+These project rules supplement any applicable global instructions:
 
 - **Never touch:**
   - `bellingua.db*` is the real corpus. Tests use fixtures or a temp DB; only the benchmarks read it,
@@ -120,6 +120,12 @@ The global rules (`~/.claude/CLAUDE.md`) apply. This project adds:
   `Filter.Validate`'s error (400). `Count` skips the `files` counters when `NotQuery` is set.
   `replace_in_targets` with `regex` uses the same package: `find` is a pattern, `replace` a
   template (`$1`, `${name}`); empty matches are ignored.
+- **History group** (`Filter.Batch`, HTTP `batch=`; the History page's Editor link on each group): units a
+  group changed, keyed as `HistoryBatch.Key` (a `NewBatch` id `kind-unix-hex`, an import's `import-unix`, or
+  `origin@hour` for one-by-one saves). An `IN (SELECT unit_id FROM history ...)` with `old_state IS NOT NULL`
+  and an `at` range from the key (`batchSpan`), so `history_proj` narrows it; `Count` skips the `files`
+  counters. About 25 ms for a 4,205-unit bulk group, 5 ms for an hourly one (`BenchmarkListBatch*`). The editor
+  shows it as a removable chip and does not restore saved filters when a link brings one.
 - **Orders** (`store.Sort`): besides file order, `updated`/`old`
   (`units_updated`), `short`/`long` (`units_len`), `tshort`/`tlong`
   (`units_tlen`, partial on `target IS NOT NULL`, so untranslated units are left
@@ -426,9 +432,10 @@ the pieces are recovered with `model.SplitTarget`:
 
 ### Crowdin link (`internal/crowdin`, `api/crowdin*.go`, `store/links.go`)
 
-- **Read-only client** (stdlib `net/http`, Crowdin API v2): project, files, strings,
+- **Client** (stdlib `net/http`, Crowdin API v2): reads project, files, strings,
   translations and approvals of one target language, paged by 500, a 429 retried
-  with `Retry-After`. Plural strings are skipped and counted. Tests use an `httptest` fake.
+  with `Retry-After`; `Push` is its only write. Validation answers (`errors[].error.errors[]`)
+  become the error message. Plural strings are skipped and counted. Tests use an `httptest` fake.
 - **Token** only from `crowdin.token` / `$BELLINGUA_CROWDIN_TOKEN`, never in the DB or an
   API answer. The request never names the host: crowdin.com, or
   `{organization}.api.crowdin.com` (`crowdin.BaseForOrg`), or the config's `baseUrl`.
@@ -439,6 +446,37 @@ the pieces are recovered with `model.SplitTarget`:
   `id:<stringId>` when empty, `<identifier>#<stringId>` when repeated. A Crowdin
   translation is state translated, approved when it has an approval; Crowdin's
   pre-translation flag is not looked at.
+- **Reference languages**: a pull may also read other Crowdin target languages (`refLangs` in the pull/copy
+  body; `GET /api/projects/{pid}/crowdin/languages` lists what is on offer and what the project holds).
+  `Client.PullWith` reads their translations and approvals for the same keys; `importer.ImportRemoteLang`
+  stores them as extra-language texts (`LangWriter`, matched by path and key, source differences marked
+  outdated, a language replaced whole each pull). The project's own source/target are refused. The chosen
+  languages are not stored on the link: the dialog pre-ticks the ones the project already holds.
+- **Crowdin string ids** (`unit_crowdin`, migration 12; a side table so `units` and its hot queries are
+  untouched, rows go with the unit by `ON DELETE CASCADE`): every pull (job and CLI) stores each unit's
+  string id after `ImportFiles` (`importer.CrowdinIDs`, `Store.SetCrowdinIDs` replaces the project's ids).
+  `/api/crowdin/lookup?stringId=<id>` puts the unit pulled as that string first (`stringId` in the match;
+  `text` becomes optional), then the text matches without repeating it; `/lookup.json` entries carry `id`.
+  The editor shows the id in the side-by-side textarea id (`area-<stringId>_<plural>`). Projects pulled
+  before migration 12 get their ids on the next pull.
+- **Take newer Crowdin translations** (pull body `takeNewer`, a checkbox in the dialog, off by default and
+  not remembered): `Client.TranslationsAt` gives each translation's `createdAt`, `RemoteUnit.At`; with
+  `importer.RemoteOptions.TakeNewer` the merge has one more case: a human unit whose text differs from
+  Crowdin's and whose `updated_at` is older than `At` takes Crowdin's text and state (approved units too;
+  the old text stays in the history as for any re-import change; `Stats.Newer` counts them). An unknown
+  time (0), an equal or older one, or a same-text translation changes nothing. Tree imports never do this.
+- **Push one unit** (`api/crowdin_push.go`, the editor's Push button): `POST /api/units/{id}/crowdin/push` sends
+  the unit's *saved* plain target to its Crowdin string (`unit_crowdin`) in the link's target language.
+  `Client.Push` lists the string's translations first and reuses an identical one instead of adding a
+  duplicate; an approved unit is approved on Crowdin too (unless already). Each push is recorded in
+  `unit_pushes` (migration 13, a side table like `unit_crowdin`, one row per unit) so
+  `GET /api/units/{id}/crowdin` (`linked`, `stringId`, `pushed`, `current`, `confirmPush`) tells the
+  editor whether Crowdin has the saved text. Crowdin's 400 is a 422 with its reason (a toast). The editor
+  asks first unless `crowdin.confirmPush: false` (Settings, "Ask before pushing"; the key is removed when
+  turned back on): the prompt is the compare dialog (`compare-dialog.tsx`), Crowdin's text now against the
+  saved one, read afresh through `GET /api/units/{id}/crowdin/current` (`Client.Current`: the language
+  translations list filtered by `stringIds`, the text a pull would take, approved when the string has an
+  approval in the language). Needs the token's Translations scope with write access; pulling stays read-only.
 - **Lookup for the crowdin-helper extension**: `GET /api/crowdin/lookup` (project
   identifier + source text; exact via `ExactMatches`, then the `tm.Manager` fuzzy index)
   and `/lookup.json` (every unit with a translation, ETag from `Rev` and `minState`).

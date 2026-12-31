@@ -92,6 +92,7 @@ export function Editor() {
       qa: sp.get("qa") ?? undefined,
       changed: sp.get("changed") === "1",
       same: Number(sp.get("same")) || undefined,
+      batch: sp.get("batch") ?? undefined,
     }),
     [sp],
   );
@@ -302,7 +303,7 @@ export function Editor() {
   const [restoreFrom] = useState<Record<string, string> | null>(() => {
     if (typeof window === "undefined" || !pid) return null;
     const p = new URLSearchParams(window.location.search);
-    if (REMEMBERED.some((k) => p.has(k)) || p.has("same")) return null;
+    if (REMEMBERED.some((k) => p.has(k)) || p.has("same") || p.has("batch")) return null;
     const saved = loadFilters(pid);
     return Object.keys(saved).length ? saved : null;
   });

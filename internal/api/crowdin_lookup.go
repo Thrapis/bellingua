@@ -27,11 +27,12 @@ const (
 )
 
 type lookupMatch struct {
-	Score  int         `json:"score"` // percent; 100 = identical source
-	Source string      `json:"source"`
-	Target string      `json:"target"`
-	State  model.State `json:"state"`
-	Path   string      `json:"path"`
+	Score    int         `json:"score"` // percent; 100 = identical source
+	Source   string      `json:"source"`
+	Target   string      `json:"target"`
+	State    model.State `json:"state"`
+	Path     string      `json:"path"`
+	StringID int64       `json:"stringId,omitempty"` // set when found by the Crowdin string id
 }
 
 type lookupProject struct {
@@ -71,9 +72,18 @@ func (s *Server) crowdinLookup(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	text := r.URL.Query().Get("text")
-	if strings.TrimSpace(text) == "" {
-		return badRequest("text is required")
+	q := r.URL.Query()
+	var stringID int64
+	if v := q.Get("stringId"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n <= 0 {
+			return badRequest("stringId must be a Crowdin string id (a positive number)")
+		}
+		stringID = n
+	}
+	text := q.Get("text")
+	if strings.TrimSpace(text) == "" && stringID == 0 {
+		return badRequest("text (or stringId) is required")
 	}
 	if utf8.RuneCountInString(text) > maxLookupText {
 		return badRequest("text is longer than %d characters", maxLookupText)
@@ -89,14 +99,37 @@ func (s *Server) crowdinLookup(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	out := []lookupMatch{}
 	seen := map[string]bool{}
-	exact, err := s.st.ExactMatches(ctx, lp.ID, 0, text, limit)
+	// The Crowdin string id names the focused line exactly: that unit leads.
+	var idUnit int64
+	if stringID != 0 {
+		id, found, err := s.st.UnitByCrowdinID(ctx, lp.ID, stringID)
+		if err != nil {
+			return err
+		}
+		if found {
+			u, err := s.st.Unit(ctx, id, false)
+			if err != nil {
+				return err
+			}
+			if t := model.Plain(u.Target); t != "" {
+				idUnit = id
+				seen[t] = true
+				out = append(out, lookupMatch{Score: 100, Source: model.Plain(u.Source), Target: t, State: u.State, Path: u.FilePath, StringID: stringID})
+			}
+		}
+	}
+	if strings.TrimSpace(text) == "" {
+		w.Header().Set("Cache-Control", "no-store")
+		return ok(w, map[string]any{"project": lp, "matches": out})
+	}
+	exact, err := s.st.ExactMatches(ctx, lp.ID, idUnit, text, limit)
 	if err != nil {
 		return err
 	}
 	for _, m := range exact {
 		t := model.Plain(m.Target)
 		seen[t] = true
-		out = append(out, lookupMatch{100, model.Plain(m.Source), t, m.State, m.Path})
+		out = append(out, lookupMatch{Score: 100, Source: model.Plain(m.Source), Target: t, State: m.State, Path: m.Path})
 	}
 	if len(out) < limit {
 		ix, err := s.tm.Get(ctx, lp.ID)
@@ -119,15 +152,18 @@ func (s *Server) crowdinLookup(w http.ResponseWriter, r *http.Request) error {
 		for _, m := range fuzzy {
 			row, ok := byID[m.UnitID]
 			t := model.Plain(row.Target)
-			if !ok || seen[t] || model.Plain(row.Source) == text {
+			if !ok || m.UnitID == idUnit || seen[t] || model.Plain(row.Source) == text {
 				continue // stale index entry, a repeated translation, or an exact match already listed
 			}
 			seen[t] = true
-			out = append(out, lookupMatch{m.Score, model.Plain(row.Source), t, row.State, row.Path})
+			out = append(out, lookupMatch{Score: m.Score, Source: model.Plain(row.Source), Target: t, State: row.State, Path: row.Path})
 			if len(out) == limit {
 				break
 			}
 		}
+	}
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	return ok(w, map[string]any{"project": lp, "matches": out})
@@ -139,6 +175,7 @@ type lookupEntry struct {
 	State  model.State `json:"state"`
 	Path   string      `json:"path"`
 	Key    string      `json:"key"`
+	ID     int64       `json:"id,omitempty"` // Crowdin string id of the unit, when a pull recorded it
 }
 
 // crowdinLookupAll is the whole translated vocabulary of the linked project,
@@ -162,10 +199,14 @@ func (s *Server) crowdinLookupAll(w http.ResponseWriter, r *http.Request) error 
 	if etag(w, r, s.st.Rev()*8+int64(min)) {
 		return nil
 	}
+	stringIDs, err := s.st.CrowdinIDs(r.Context(), lp.ID)
+	if err != nil {
+		return err
+	}
 	entries := []lookupEntry{}
 	err = s.st.ExportUnits(r.Context(), store.Filter{ProjectID: lp.ID}, func(u store.ExportRow) error {
 		if u.Target != nil && u.State >= min {
-			entries = append(entries, lookupEntry{u.Source, *u.Target, u.State, u.Path, u.Key})
+			entries = append(entries, lookupEntry{Source: u.Source, Target: *u.Target, State: u.State, Path: u.Path, Key: u.Key, ID: stringIDs[u.ID]})
 		}
 		return nil
 	})
