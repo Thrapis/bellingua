@@ -64,7 +64,12 @@ func Targets(cfg config.Backup) ([]Target, error) {
 // dbPath to w. The full-text index is about half the database and can be
 // rebuilt from the units, so it is emptied in the copy (Restore rebuilds it).
 func Snapshot(ctx context.Context, dbPath string, w io.Writer) error {
-	return snapshot(ctx, dbPath, w, nil, nil)
+	dir, err := newBackupWorkDir(dbPath)
+	if err != nil {
+		return err
+	}
+	defer finishBackupWork(dir)
+	return snapshot(ctx, dbPath, dir, w, nil, nil)
 }
 
 // Share of the snapshot stage taken by each step (the bar's weights); the
@@ -75,16 +80,10 @@ const (
 )
 
 // only, when not empty, names the projects the snapshot keeps (see keepProjects).
-func snapshot(ctx context.Context, dbPath string, w io.Writer, only []string, report ProgressFunc) error {
+func snapshot(ctx context.Context, dbPath, dir string, w io.Writer, only []string, report ProgressFunc) error {
 	report.send(Progress{Stage: "snapshot", Message: "Copying the database"})
-	tmp, err := os.CreateTemp(filepath.Dir(dbPath), ".snapshot-*.db")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	tmp.Close()
-	os.Remove(tmpPath) // VACUUM INTO wants to create the file itself
-	defer os.Remove(tmpPath)
+	tmpPath := filepath.Join(dir, snapshotDB) // VACUUM INTO creates the file
+	defer os.Remove(tmpPath)                  // release the copy before upload; workspace cleanup retries on error
 
 	db, err := sql.Open("sqlite", "file:"+filepath.ToSlash(dbPath)+"?_pragma=busy_timeout(10000)")
 	if err != nil {
@@ -339,13 +338,17 @@ func RunScoped(ctx context.Context, dbPath string, targets []Target, keep int, o
 	if len(targets) == 0 {
 		return res, errors.New("backup: no target configured (set backup.dir, backup.sftp and/or backup.data)")
 	}
-	f, err := os.CreateTemp(filepath.Dir(dbPath), ".backup-*.zst")
+	dir, err := newBackupWorkDir(dbPath)
 	if err != nil {
 		return res, err
 	}
-	defer os.Remove(f.Name())
+	defer finishBackupWork(dir)
+	f, err := os.OpenFile(filepath.Join(dir, archiveFile), os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return res, err
+	}
 	defer f.Close()
-	if err := snapshot(ctx, dbPath, f, only, report); err != nil {
+	if err := snapshot(ctx, dbPath, dir, f, only, report); err != nil {
 		return res, err
 	}
 	if res.Size, err = f.Seek(0, io.SeekCurrent); err != nil {
@@ -572,6 +575,7 @@ func NewManager(st *store.Store, cfg config.Backup, log *slog.Logger) (*Manager,
 	if err != nil {
 		return nil, err
 	}
+	cleanBackupWorkAtStartup(st.Path, log)
 	return &Manager{st: st, cfg: cfg, targets: targets, log: log, lastRev: st.Rev(), reload: make(chan struct{}, 1)}, nil
 }
 

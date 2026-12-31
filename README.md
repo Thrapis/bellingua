@@ -222,6 +222,11 @@ bellingua restore -from bellingua-20260925-204019.db.zst
 `restore` checks the snapshot's integrity, rebuilds the search index, and
 keeps the previous database as `bellingua.db.bak`.
 
+Backups use `.bellingua-backup-tmp/` beside the database for scratch files.
+Bellingua removes them when the backup returns and checks for abandoned work
+at server startup and before each backup. Finished backups stay at their
+configured destinations.
+
 ## Commands
 
 | Command | |

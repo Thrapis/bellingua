@@ -14,6 +14,7 @@
 *.db-shm
 *.db.bak
 *.db.restore*
+.bellingua-backup-tmp/
 
 # embedded UI build output (produced by scripts/build.*)
 /internal/ui/dist/*
