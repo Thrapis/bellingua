@@ -34,6 +34,10 @@ func fakeCrowdin(t *testing.T, targets ...string) string {
 			return
 		}
 		switch r.URL.Path {
+		case "/api/v2/user":
+			fmt.Fprint(w, `{"data":{"id":12}}`)
+		case "/api/v2/projects/7/members/12":
+			fmt.Fprint(w, `{"data":{"roles":[{"name":"proofreader","permissions":{"languagesAccess":{"be":{"allContent":true}}}}]}}`)
 		case "/api/v2/projects/7":
 			fmt.Fprintf(w, `{"data":{"id":7,"name":"DRG Rogue","identifier":"Drg-Rogue","sourceLanguageId":"en","targetLanguageIds":%s}}`, `["`+strings.Join(targets, `","`)+`"]`)
 		case "/api/v2/projects/7/languages/uk/translations":
@@ -43,9 +47,9 @@ func fakeCrowdin(t *testing.T, targets ...string) string {
 		case "/api/v2/projects/7/strings":
 			fmt.Fprint(w, `{"data":[{"data":{"id":1,"fileId":3,"identifier":"hello","text":"Hello"}},{"data":{"id":2,"fileId":3,"identifier":"bye","text":"Bye"}}]}`)
 		case "/api/v2/projects/7/languages/be/translations":
-			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"text":"Прывітанне","createdAt":"2099-01-01T00:00:00+00:00"}}]}`)
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"translationId":900,"user":{"username":"translator"},"text":"Прывітанне","createdAt":"2099-01-01T00:00:00+00:00"}}]}`)
 		case "/api/v2/projects/7/approvals":
-			fmt.Fprint(w, `{"data":[{"data":{"stringId":1}}]}`)
+			fmt.Fprint(w, `{"data":[{"data":{"stringId":1,"translationId":900}}]}`)
 		default:
 			http.NotFound(w, r)
 		}
@@ -409,6 +413,7 @@ type pushRecorder struct {
 	mu        sync.Mutex
 	added     []map[string]any
 	approvals []map[string]any
+	edits     [][]map[string]any
 }
 
 func pushCrowdin(t *testing.T) (string, *pushRecorder) {
@@ -428,18 +433,41 @@ func pushCrowdin(t *testing.T) (string, *pushRecorder) {
 		}
 		switch {
 		case r.URL.Path == "/api/v2/projects/7/translations" && r.Method == http.MethodGet:
+			if q.Get("stringId") == "2" {
+				rec.mu.Lock()
+				for _, added := range rec.added {
+					if added["text"] == "Часткова" {
+						rec.mu.Unlock()
+						fmt.Fprint(w, `{"data":[{"data":{"id":902,"text":"Часткова"}}]}`)
+						return
+					}
+				}
+				rec.mu.Unlock()
+			}
 			if q.Get("stringId") == "1" && q.Get("languageId") == "be" {
 				fmt.Fprint(w, `{"data":[{"data":{"id":900,"text":"Прывітанне"}}]}`)
 				return
 			}
 			fmt.Fprint(w, `{"data":[]}`)
 		case r.URL.Path == "/api/v2/projects/7/translations" && r.Method == http.MethodPost:
-			if b := write(&rec.added); strings.Contains(fmt.Sprint(b["text"]), "BAD") {
+			b := write(&rec.added)
+			if strings.Contains(fmt.Sprint(b["text"]), "BAD") {
 				w.WriteHeader(http.StatusBadRequest)
 				fmt.Fprint(w, `{"errors":[{"error":{"key":"text","errors":[{"code":"invalid","message":"Translation is not valid"}]}}]}`)
 				return
 			}
+			if b["text"] == "Часткова" {
+				fmt.Fprint(w, `{"data":{"id":902}}`)
+				return
+			}
 			fmt.Fprint(w, `{"data":{"id":901,"text":"x"}}`)
+		case r.URL.Path == "/api/v2/projects/7/translations" && r.Method == http.MethodPatch:
+			var ops []map[string]any
+			json.NewDecoder(r.Body).Decode(&ops)
+			rec.mu.Lock()
+			rec.edits = append(rec.edits, ops)
+			rec.mu.Unlock()
+			fmt.Fprint(w, `{"data":[{"data":{"id":900}}]}`)
 		case r.URL.Path == "/api/v2/projects/7/approvals" && q.Get("translationId") != "":
 			if q.Get("translationId") == "900" {
 				fmt.Fprint(w, `{"data":[{"data":{"id":1,"translationId":900}}]}`)
@@ -447,7 +475,11 @@ func pushCrowdin(t *testing.T) (string, *pushRecorder) {
 			}
 			fmt.Fprint(w, `{"data":[]}`)
 		case r.URL.Path == "/api/v2/projects/7/approvals" && r.Method == http.MethodPost:
-			write(&rec.approvals)
+			if b := write(&rec.approvals); b["translationId"] == float64(902) {
+				w.WriteHeader(http.StatusForbidden)
+				fmt.Fprint(w, `{"error":{"message":"Approval forbidden"}}`)
+				return
+			}
 			fmt.Fprint(w, `{"data":{"id":2}}`)
 		default:
 			proxy.ServeHTTP(w, r)
@@ -541,6 +573,55 @@ func TestCrowdinPushUnit(t *testing.T) {
 	if v := view(ids["bye"]); v.Current || v.Pushed.Target != "Бывай" {
 		t.Fatalf("refused push recorded: %+v", v)
 	}
+
+	// Explicit approval also works for a locally translated unit.
+	bye := "/api/units/" + ids["bye"]
+	do(t, ts, "PUT", bye, map[string]any{"target": "Да пабачэння", "state": "translated"})
+	res, b := do(t, ts, "POST", bye+"/crowdin/push", map[string]any{"approve": true, "savedText": "Да пабачэння"})
+	v = unitCrowdin{}
+	json.Unmarshal(b, &v)
+	if res.StatusCode != 200 || v.Result == nil || !v.Result.Approved || !v.Pushed.Approved {
+		t.Fatalf("explicit approval: %d %s", res.StatusCode, b)
+	}
+
+	// The edit refuses a stale comparison. A fresh comparison patches the
+	// exact translation ID instead of adding a new suggestion.
+	hello := "/api/units/" + ids["hello"] + "/crowdin/push"
+	edit := map[string]any{"translationId": 900, "text": "old text", "approved": true}
+	options := map[string]any{"approve": true, "savedText": "Вітаю", "edit": edit}
+	res, b = do(t, ts, "POST", hello, options)
+	if res.StatusCode != http.StatusConflict || len(rec.edits) != 0 {
+		t.Fatalf("stale edit: %d %s", res.StatusCode, b)
+	}
+	edit["text"] = "Прывітанне"
+	before := len(rec.added)
+	res, b = do(t, ts, "POST", hello, options)
+	v = unitCrowdin{}
+	json.Unmarshal(b, &v)
+	if res.StatusCode != 200 || v.Result == nil || !v.Result.Edited || v.Result.Added ||
+		v.Pushed.TranslationID != 900 || len(rec.edits) != 1 || len(rec.edits[0]) != 1 || len(rec.added) != before {
+		t.Fatalf("edit: %d %s, patch %v", res.StatusCode, b, rec.edits)
+	}
+	op := rec.edits[0][0]
+	if value, _ := op["value"].(map[string]any); op["op"] != "replace" || op["path"] != "/900" || value["text"] != "Вітаю" {
+		t.Fatalf("wrong patch: %v", op)
+	}
+
+	// Crowdin can accept the text but reject approval. Retrying approval
+	// must reuse the translation, and the saved push must reflect the text.
+	do(t, ts, "PUT", bye, map[string]any{"target": "Часткова", "state": "translated"})
+	for attempt := 0; attempt < 2; attempt++ {
+		res, b := do(t, ts, "POST", bye+"/crowdin/push", map[string]any{"approve": true, "savedText": "Часткова"})
+		v = unitCrowdin{}
+		json.Unmarshal(b, &v)
+		if res.StatusCode != 200 || v.Result == nil || !strings.Contains(v.Result.ApprovalError, "Approval forbidden") ||
+			v.Result.Added != (attempt == 0) || v.Result.Approved || v.Pushed.Target != "Часткова" {
+			t.Fatalf("partial push %d: %d %s", attempt, res.StatusCode, b)
+		}
+	}
+	if len(rec.added) != before+1 {
+		t.Fatalf("partial push was added more than once: %v", rec.added)
+	}
 }
 
 // "Compare with Crowdin" reads the string's translation from Crowdin now:
@@ -562,6 +643,11 @@ func TestCrowdinCurrentUnit(t *testing.T) {
 	var cur crowdinCurrent
 	res, b := do(t, ts, "GET", "/api/units/"+ids["hello"]+"/crowdin/current", nil)
 	json.Unmarshal(b, &cur)
+	var metadata map[string]any
+	json.Unmarshal(b, &metadata)
+	if metadata["translationId"] != float64(900) || metadata["username"] != "translator" || metadata["canApprove"] != true {
+		t.Fatalf("comparison metadata: %s", b)
+	}
 	if res.StatusCode != 200 || !cur.Found || cur.Text != "Прывітанне" || !cur.Approved || cur.StringID != 1 || cur.At == 0 {
 		t.Fatalf("hello: %d %s", res.StatusCode, b)
 	}

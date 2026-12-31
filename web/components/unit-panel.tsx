@@ -28,9 +28,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, termTargets, type MTResult, type MTServerStatus, type HistoryEntry, type ProjectLang, type Piece, type Row, type State, type Term, type TermInput, type TermMatch, type Unit } from "@/lib/api";
+import { api, termTargets, type CrowdinPushOptions, type MTResult, type MTServerStatus, type HistoryEntry, type ProjectLang, type Piece, type Row, type State, type Term, type TermInput, type TermMatch, type Unit } from "@/lib/api";
 import { codesOf, plain, splitTarget } from "@/lib/pieces";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { PiecesView, StateBadge, stateLabel, type Mark } from "@/components/pieces";
 import { TermDialog } from "@/components/term-dialog";
@@ -64,6 +65,26 @@ type Props = {
 
 /** A term's translations to offer: the forms used in this string first, then the base translations. */
 const termChoices = (t: TermMatch) => [...new Set([...(t.inserts ?? []).filter(Boolean), ...termTargets(t)])];
+
+function CrowdinAuthor({ username, approved }: { username: string; approved: boolean }) {
+  let hash = 0;
+  for (const char of username.toLowerCase()) {
+    hash = Math.imul(hash, 31) + char.codePointAt(0)!;
+  }
+  const hue = (hash >>> 0) % 360;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-foreground ${approved ? "font-semibold" : ""}`}
+      style={{
+        backgroundColor: `hsl(${hue} 75% 50% / ${approved ? 0.22 : 0.1})`,
+        borderColor: `hsl(${hue} 75% 45% / ${approved ? 0.85 : 0.35})`,
+      }}
+    >
+      {approved && <ShieldCheck className="size-3.5" />}
+      @{username}
+    </span>
+  );
+}
 
 /**
  * True when the user is working in another field (the search box, a filter,
@@ -181,6 +202,11 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
     gcTime: 0,
     retry: false,
   });
+  const openPushComparison = () => {
+    const info = crowdin.data;
+    if (!info || pushing || !savedTgt) return;
+    setPushAsk({ id: unitId, stringId: info.stringId, text: plain(savedTgt), approve: u?.state === "approved" });
+  };
   const push = () => {
     const info = crowdin.data;
     if (!info || pushing || !savedTgt) return;
@@ -188,21 +214,36 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
       void doPush(unitId);
       return;
     }
-    setPushAsk({ id: unitId, stringId: info.stringId, text: plain(savedTgt), approve: u?.state === "approved" });
+    openPushComparison();
   };
-  const doPush = async (id: number) => {
+  const doPush = async (id: number, options?: CrowdinPushOptions) => {
     setPushing(true);
     try {
-      const v = await api.pushUnitCrowdin(id);
+      const v = await api.pushUnitCrowdin(id, options);
       qc.setQueryData(["unit-crowdin", id], v);
-      toast.success(v.result?.added ? "Pushed to Crowdin" : "Crowdin already had this text", {
-        description: v.result?.approved ? "Approved on Crowdin." : undefined,
-      });
+      const title = v.result?.edited ? "Edited on Crowdin" : v.result?.added ? "Pushed to Crowdin" : "Crowdin already had this text";
+      if (v.result?.approvalError) {
+        toast.warning(`${title}; approval failed`, { description: v.result.approvalError });
+      } else {
+        toast.success(title, { description: v.result?.approved ? "Approved on Crowdin." : undefined });
+      }
     } catch (e) {
       toast.error("Crowdin did not take the push", { description: (e as Error).message });
     } finally {
       setPushing(false);
     }
+  };
+  const remote = crowdinNow.data;
+  const approveOnCrowdin = !!pushAsk?.approve && remote?.canApprove !== false;
+  const canEditCrowdin = !!remote?.translationId && remote.found && remote.text !== pushAsk?.text;
+  const submitCrowdin = (edit: boolean) => {
+    if (!pushAsk) return;
+    const options: CrowdinPushOptions = { approve: approveOnCrowdin, savedText: pushAsk.text };
+    if (edit && remote) {
+      options.edit = { translationId: remote.translationId, text: remote.text, approved: remote.approved };
+    }
+    setPushAsk(null);
+    void doPush(pushAsk.id, options);
   };
 
   const apply = (t: string) => {
@@ -406,6 +447,11 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
                         : "Push the saved translation to Crowdin"}
                 </TooltipContent>
               </Tooltip>
+            )}
+            {canPush && crowdin.data?.confirmPush === false && (
+              <Button size="sm" variant="ghost" onClick={openPushComparison} disabled={pushing || dirty}>
+                Compare with Crowdin
+              </Button>
             )}
           </div>
         </section>
@@ -657,10 +703,10 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
       {pushAsk && (
         <CompareDialog
           title="Push to Crowdin?"
-          old={crowdinNow.data?.found ? crowdinNow.data.text : ""}
+          old={remote?.found ? remote.text : ""}
           current={pushAsk.text}
           loading={crowdinNow.isPending}
-          label={`Your saved translation goes to Crowdin string ${pushAsk.stringId}${pushAsk.approve ? " and is approved there" : ""}; this changes the Crowdin project for everyone`}
+          label={`Your saved translation goes to Crowdin string ${pushAsk.stringId}; this changes the Crowdin project for everyone`}
           legend={["Crowdin's current text", "your saved text"]}
           oldLabel="On Crowdin now"
           newLabel="Will be pushed"
@@ -669,32 +715,37 @@ export function UnitPanel({ unitId, row, draft, onDraft, actions, mtEnabled, mtS
               <p className="text-xs text-destructive">
                 Could not read Crowdin&apos;s text: {(crowdinNow.error as Error).message}. You can still push.
               </p>
-            ) : crowdinNow.data && !crowdinNow.data.found ? (
+            ) : remote && !remote.found ? (
               <p className="text-xs text-muted-foreground">Crowdin has no translation for this string yet.</p>
-            ) : crowdinNow.data ? (
-              <p className="text-xs text-muted-foreground">
-                On Crowdin: {crowdinNow.data.approved ? "approved" : "not approved"}
-                {crowdinNow.data.at ? `, made ${fmtTime(crowdinNow.data.at)}` : ""}.
+            ) : remote ? (
+              <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {remote.username
+                  ? <CrowdinAuthor username={remote.username} approved={remote.approved} />
+                  : "Author unavailable"}
+                {remote.approved && <span className="font-semibold text-foreground">Approved</span>}
+                {remote.at ? `· ${fmtTime(remote.at)}` : null}
               </p>
             ) : null
           }
           onClose={() => setPushAsk(null)}
           footer={
-            <>
-              <Button variant="outline" onClick={() => setPushAsk(null)}>
-                Cancel
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
+              {!crowdinNow.isPending && remote?.canApprove !== false && (
+                <label className="mr-auto flex items-center gap-2 text-xs">
+                  <Checkbox checked={approveOnCrowdin} onCheckedChange={(checked) => setPushAsk({ ...pushAsk, approve: checked === true })} />
+                  {remote?.canApprove ? "Approve on Crowdin" : "Try to approve (permissions unverified)"}
+                </label>
+              )}
+              <Button variant="outline" onClick={() => setPushAsk(null)}>Cancel</Button>
+              {canEditCrowdin && (
+                <Button variant="outline" onClick={() => submitCrowdin(true)}>
+                  <Pencil /> {approveOnCrowdin ? "Edit current & approve" : "Edit current translation"}
+                </Button>
+              )}
+              <Button autoFocus disabled={crowdinNow.isPending} onClick={() => submitCrowdin(false)}>
+                <Upload /> {approveOnCrowdin ? "Push & approve" : "Push"}
               </Button>
-              <Button
-                autoFocus
-                onClick={() => {
-                  const id = pushAsk.id;
-                  setPushAsk(null);
-                  void doPush(id);
-                }}
-              >
-                <Upload /> {pushAsk.approve ? "Push and approve" : "Push"}
-              </Button>
-            </>
+            </div>
           }
         />
       )}

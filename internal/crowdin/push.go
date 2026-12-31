@@ -14,6 +14,7 @@ import (
 type PushResult struct {
 	TranslationID int64 // the Crowdin translation that now holds the text
 	Added         bool  // false: Crowdin held the identical text already
+	Edited        bool  // replaced the existing translation in place
 	Approved      bool  // the translation is approved on Crowdin (asked for, and done or found)
 }
 
@@ -39,7 +40,7 @@ func (c *Client) Push(ctx context.Context, project, stringID int64, lang, text s
 		return nil
 	})
 	if err != nil {
-		return res, err
+		return PushResult{}, err
 	}
 	if res.TranslationID == 0 {
 		body, err := c.do(ctx, http.MethodPost, c.base()+p+"/translations",
@@ -60,58 +61,87 @@ func (c *Client) Push(ctx context.Context, project, stringID int64, lang, text s
 	if !approve {
 		return res, nil
 	}
+	res.Approved, err = c.approveTranslation(ctx, p, res.TranslationID)
+	return res, err
+}
+
+func (c *Client) approveTranslation(ctx context.Context, projectPath string, id int64) (bool, error) {
+	found, err := c.translationApproved(ctx, projectPath, id)
+	if err != nil || found {
+		return found, err
+	}
+	_, err = c.do(ctx, http.MethodPost, c.base()+projectPath+"/approvals", map[string]any{"translationId": id})
+	return err == nil, err
+}
+
+func (c *Client) translationApproved(ctx context.Context, projectPath string, id int64) (bool, error) {
 	found := false
-	err = c.list(ctx, p+"/approvals", url.Values{"translationId": {strconv.FormatInt(res.TranslationID, 10)}}, func(json.RawMessage) error {
-		found = true
+	err := c.list(ctx, projectPath+"/approvals", url.Values{"translationId": {strconv.FormatInt(id, 10)}}, func(raw json.RawMessage) error {
+		var a struct {
+			TranslationID int64 `json:"translationId"`
+		}
+		if err := json.Unmarshal(raw, &a); err != nil {
+			return err
+		}
+		found = found || a.TranslationID == id
 		return nil
 	})
+	return found, err
+}
+
+// EditTranslation uses Crowdin's batch replace operation on the given
+// translation. It never falls back to adding or deleting a suggestion.
+func (c *Client) EditTranslation(ctx context.Context, project, id int64, text string, approve bool) (PushResult, error) {
+	p := fmt.Sprintf("/projects/%d", project)
+	_, err := c.do(ctx, http.MethodPatch, c.base()+p+"/translations", []map[string]any{{
+		"op": "replace", "path": fmt.Sprintf("/%d", id), "value": map[string]string{"text": text},
+	}})
 	if err != nil {
-		return res, err
+		return PushResult{}, err
 	}
-	if !found {
-		if _, err := c.do(ctx, http.MethodPost, c.base()+p+"/approvals", map[string]any{"translationId": res.TranslationID}); err != nil {
-			return res, err
-		}
+	res := PushResult{TranslationID: id, Edited: true}
+	if approve {
+		res.Approved, err = c.approveTranslation(ctx, p, id)
 	}
-	res.Approved = true
-	return res, nil
+	return res, err
+}
+
+type CurrentTranslation struct {
+	Translation
+	ID       int64
+	Username string
 }
 
 // Current is the translation Crowdin holds now for one string, as a pull would
-// read it: the language translations list filtered to that string, approved
-// when the string has an approval in lang. ok is false when it has no
-// translation (or only a plural one).
-func (c *Client) Current(ctx context.Context, project, stringID int64, lang string) (tr Translation, approved, ok bool, err error) {
+// read it. Approval is checked against that exact translation, not the string.
+func (c *Client) Current(ctx context.Context, project, stringID int64, lang string) (tr CurrentTranslation, approved, ok bool, err error) {
 	sid := strconv.FormatInt(stringID, 10)
-	path := fmt.Sprintf("/projects/%d/languages/%s/translations", project, url.PathEscape(lang))
+	p := fmt.Sprintf("/projects/%d", project)
+	path := p + "/languages/" + url.PathEscape(lang) + "/translations"
 	err = c.list(ctx, path, url.Values{"stringIds": {sid}}, func(raw json.RawMessage) error {
 		var t struct {
-			StringID  int64           `json:"stringId"`
-			Text      json.RawMessage `json:"text"`
-			CreatedAt string          `json:"createdAt"`
+			StringID      int64           `json:"stringId"`
+			TranslationID int64           `json:"translationId"`
+			Text          json.RawMessage `json:"text"`
+			CreatedAt     string          `json:"createdAt"`
+			User          struct {
+				Username string `json:"username"`
+			} `json:"user"`
 		}
 		if err := json.Unmarshal(raw, &t); err != nil {
 			return err
 		}
 		if text, isPlain := plainText(t.Text); isPlain && t.StringID == stringID && !ok {
-			tr, ok = Translation{Text: text}, true
+			tr, ok = CurrentTranslation{Translation: Translation{Text: text}, ID: t.TranslationID, Username: t.User.Username}, true
 			if at, err := time.Parse(time.RFC3339, t.CreatedAt); err == nil {
 				tr.At = at.Unix()
 			}
 		}
 		return nil
 	})
-	if err != nil || !ok {
+	if err != nil || tr.ID == 0 {
 		return tr, false, ok, err
 	}
-	err = c.list(ctx, fmt.Sprintf("/projects/%d/approvals", project), url.Values{"stringId": {sid}, "languageId": {lang}}, func(raw json.RawMessage) error {
-		var a struct {
-			StringID int64 `json:"stringId"`
-		}
-		if json.Unmarshal(raw, &a) == nil && (a.StringID == stringID || a.StringID == 0) {
-			approved = true
-		}
-		return nil
-	})
+	approved, err = c.translationApproved(ctx, p, tr.ID)
 	return tr, approved, ok, err
 }

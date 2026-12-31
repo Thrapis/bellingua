@@ -135,7 +135,7 @@ func TestPushRefusedReason(t *testing.T) {
 }
 
 // Current reads one string's translation the way a pull does, filtered by
-// stringIds, plus whether the string is approved in that language.
+// stringIds, plus whether that exact translation is approved.
 func TestCurrentTranslation(t *testing.T) {
 	c := fake(t, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -143,25 +143,33 @@ func TestCurrentTranslation(t *testing.T) {
 		case "/api/v2/projects/7/languages/be/translations":
 			switch q.Get("stringIds") {
 			case "42":
-				fmt.Fprint(w, `{"data":[{"data":{"stringId":42,"translationId":5,"text":"Вітаю","createdAt":"2026-01-02T03:04:05+00:00"}}]}`)
+				fmt.Fprint(w, `{"data":[{"data":{"stringId":42,"translationId":5,"user":{"username":"translator"},"text":"Вітаю","createdAt":"2026-01-02T03:04:05+00:00"}}]}`)
 			case "43":
 				fmt.Fprint(w, `{"data":[{"data":{"stringId":43,"contentType":"application/vnd.crowdin.text+plural","plurals":[{"text":"x"}]}}]}`)
+			case "45":
+				fmt.Fprint(w, `{"data":[{"data":{"stringId":45,"translationId":6,"text":"Пакуль"}}]}`)
 			default:
 				fmt.Fprint(w, `{"data":[]}`)
 			}
 		case "/api/v2/projects/7/approvals":
-			if q.Get("stringId") == "42" && q.Get("languageId") == "be" {
+			switch q.Get("translationId") {
+			case "5":
 				fmt.Fprint(w, `{"data":[{"data":{"id":1,"stringId":42,"translationId":5}}]}`)
-				return
+			case "6":
+				fmt.Fprint(w, `{"data":[{"data":{"id":2,"stringId":45,"translationId":7}}]}`)
+			default:
+				t.Errorf("unexpected approval request: %s", r.URL)
 			}
-			fmt.Fprint(w, `{"data":[]}`)
 		default:
 			t.Errorf("unexpected %s", r.URL)
 		}
 	})
 	tr, approved, ok, err := c.Current(context.Background(), 7, 42, "be")
-	if err != nil || !ok || tr.Text != "Вітаю" || !approved || tr.At != 1767323045 {
+	if err != nil || !ok || tr.ID != 5 || tr.Username != "translator" || tr.Text != "Вітаю" || !approved || tr.At != 1767323045 {
 		t.Fatalf("42: %+v approved=%v ok=%v err=%v", tr, approved, ok, err)
+	}
+	if _, approved, ok, err := c.Current(context.Background(), 7, 45, "be"); err != nil || !ok || approved {
+		t.Errorf("45: a different translation was approved; approved=%v ok=%v err=%v", approved, ok, err)
 	}
 	for _, id := range []int64{43, 44} { // plural, none
 		if _, _, ok, err := c.Current(context.Background(), 7, id, "be"); ok || err != nil {
